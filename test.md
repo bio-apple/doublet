@@ -1,0 +1,9 @@
+- DoubletDecon
+- scDblFinder
+- Scrublet 
+- cxds
+- bcds
+- hybrid
+- DoubletDetection
+- DoubletFinder
+- Solo
