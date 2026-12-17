@@ -328,6 +328,37 @@ class SyncTests(unittest.TestCase):
                 self.assertEqual(len(hits), 1)
                 self.assertIn("quartz", hits[0]["text"].lower())
 
+    def test_lexical_failure_keeps_the_previous_generation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / "pdf"
+            data_dir = root / "data"
+            pdf_dir.mkdir()
+            bodies: dict[str, str] = {}
+            body = (
+                "Quartz velvet calibration occupy callers in a doublet paragraph "
+                "that is long enough to be stored."
+            )
+            write_pdf(pdf_dir, "note.pdf", body, bodies)
+            with stored_text(bodies):
+                sync(pdf_dir, data_dir, fake_embed)
+                revised = (
+                    "Brand new paragraph about triplets that is also long enough "
+                    "for indexing but should not replace the old vectors yet."
+                )
+                write_pdf(pdf_dir, "note.pdf", revised, bodies)
+                with patch(
+                    "doublet_rag.corpus._insert_lexical",
+                    side_effect=RuntimeError("lexical failed"),
+                ):
+                    sync(pdf_dir, data_dir, fake_embed)
+                hits = retrieve("quartz velvet calibration occupy", data_dir, fake_embed)
+                self.assertEqual(len(hits), 1)
+                self.assertIn("quartz", hits[0]["text"].lower())
+                self.assertNotIn("triplet", hits[0]["text"].lower())
+                record = load_manifest(data_dir)["files"]["note.pdf"]
+                self.assertTrue(record.get("generation"))
+
 
 class ChunkingTests(unittest.TestCase):
     def test_long_block_splits_without_overlap(self):

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import uuid
 from pathlib import Path
 
 from doublet_rag.embed import EMBEDDING_DIM, EMBEDDING_MODEL
@@ -533,6 +534,13 @@ def _collection(data_dir: Path):
     )
 
 
+def _count_generation(collection, filename: str, generation: str) -> int:
+    found = collection.get(
+        where={"$and": [{"filename": filename}, {"generation": generation}]}
+    )
+    return len(found.get("ids") or [])
+
+
 def _count_file(collection, filename: str) -> int:
     found = collection.get(where={"filename": filename})
     return len(found.get("ids") or [])
@@ -559,8 +567,8 @@ def vectors_ready(vectors: list, count: int) -> bool:
     return all(len(vector) == EMBEDDING_DIM for vector in vectors)
 
 
-def _chunk_id(digest: str, index: int) -> str:
-    return f"{PARSER_ID}:{digest[:16]}:{index}"
+def _chunk_id(generation: str, index: int) -> str:
+    return f"{generation}:{index}"
 
 
 def _index_file(
@@ -571,16 +579,19 @@ def _index_file(
     paragraphs: list[dict],
     vectors: list,
     data_dir: Path,
-) -> None:
-    new_ids = [_chunk_id(digest, index) for index in range(len(paragraphs))]
+) -> str:
+    """Write a new generation beside the old one. The caller switches after this returns."""
+    generation = uuid.uuid4().hex
+    new_ids = [_chunk_id(generation, index) for index in range(len(paragraphs))]
     metadatas = []
-    for item in paragraphs:
+    for item, chunk_id in zip(paragraphs, new_ids):
         meta = {
             "filename": name,
             "title": title,
             "page": item["page"],
             "sha256": digest,
             "kind": item.get("kind") or "paragraph",
+            "generation": generation,
         }
         if item.get("section"):
             meta["section"] = item["section"]
@@ -595,18 +606,13 @@ def _index_file(
                 documents=documents[start:end],
                 metadatas=metadatas[start:end],
             )
-        on_file = _ids_for_file(collection, name)
-        new_set = set(new_ids)
-        added = [chunk_id for chunk_id in on_file if chunk_id in new_set]
-        if len(added) != len(paragraphs):
-            raise RuntimeError("chroma count mismatch after add")
-        stale = [chunk_id for chunk_id in on_file if chunk_id not in new_set]
-        if stale:
-            _delete_ids(collection, stale)
-        _replace_lexical(data_dir, name, paragraphs, title)
+        _insert_lexical(data_dir, name, paragraphs, title, generation, new_ids)
+        _verify_generation(collection, data_dir, name, generation, paragraphs, new_ids)
     except Exception:
         _delete_ids(collection, new_ids)
+        _drop_generation(data_dir, name, generation)
         raise
+    return generation
 
 
 def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
@@ -641,11 +647,14 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
         ):
             if record.get("status") == "excluded":
                 continue
+            generation = record.get("generation") or ""
             if (
                 record.get("status") == "included"
                 and record.get("embedding_model") == EMBEDDING_MODEL
-                and _count_file(collection, name) == record.get("chunks")
+                and generation
+                and _count_generation(collection, name, generation) == record.get("chunks")
             ):
+                _drop_other_generations(collection, data_dir, name, generation)
                 continue
 
         on_progress(f"正在处理：{name}")
@@ -678,7 +687,9 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
             continue
 
         try:
-            _index_file(collection, name, digest, title, paragraphs, vectors, data_dir)
+            generation = _index_file(
+                collection, name, digest, title, paragraphs, vectors, data_dir
+            )
         except Exception:
             on_progress(f"写入索引失败，保留旧索引：{name}")
             continue
@@ -692,8 +703,10 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
             "sha256": digest,
             "parser": PARSER_ID,
             "embedding_model": EMBEDDING_MODEL,
+            "generation": generation,
         }
         save_manifest(data_dir, manifest)
+        _drop_other_generations(collection, data_dir, name, generation)
 
     if not changed:
         on_progress("文献没有变化")
@@ -708,18 +721,44 @@ def _lexical(data_dir: Path) -> sqlite3.Connection:
     path = _lexical_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path)
-    connection.execute(
-        """
-        CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
+    _ensure_lexical_schema(connection)
+    return connection
+
+
+def _ensure_lexical_schema(connection: sqlite3.Connection) -> None:
+    schema = """
+        CREATE VIRTUAL TABLE passages USING fts5(
             body,
             filename UNINDEXED,
             title UNINDEXED,
             page UNINDEXED,
-            kind UNINDEXED
+            kind UNINDEXED,
+            generation UNINDEXED,
+            doc_id UNINDEXED
         )
+    """
+    names = {
+        row[0]
+        for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "passages" not in names:
+        connection.execute(schema)
+        connection.commit()
+        return
+    columns = [row[1] for row in connection.execute("PRAGMA table_info(passages)")]
+    if "generation" in columns and "doc_id" in columns:
+        return
+    connection.execute("ALTER TABLE passages RENAME TO passages_old")
+    connection.execute(schema)
+    connection.execute(
+        """
+        INSERT INTO passages(body, filename, title, page, kind, generation, doc_id)
+        SELECT body, filename, COALESCE(title, ''), COALESCE(page, ''), COALESCE(kind, ''), '', ''
+        FROM passages_old
         """
     )
-    return connection
+    connection.execute("DROP TABLE passages_old")
+    connection.commit()
 
 
 def _drop_lexical(data_dir: Path, filename: str) -> None:
@@ -733,12 +772,21 @@ def _drop_lexical(data_dir: Path, filename: str) -> None:
         connection.close()
 
 
-def _replace_lexical(data_dir: Path, filename: str, paragraphs: list[dict], title: str) -> None:
+def _insert_lexical(
+    data_dir: Path,
+    filename: str,
+    paragraphs: list[dict],
+    title: str,
+    generation: str,
+    doc_ids: list[str],
+) -> None:
     connection = _lexical(data_dir)
     try:
-        connection.execute("DELETE FROM passages WHERE filename = ?", (filename,))
         connection.executemany(
-            "INSERT INTO passages(body, filename, title, page, kind) VALUES (?, ?, ?, ?, ?)",
+            """
+            INSERT INTO passages(body, filename, title, page, kind, generation, doc_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
             [
                 (
                     item["text"],
@@ -746,13 +794,105 @@ def _replace_lexical(data_dir: Path, filename: str, paragraphs: list[dict], titl
                     title,
                     str(item["page"]),
                     item.get("kind") or "paragraph",
+                    generation,
+                    doc_id,
                 )
-                for item in paragraphs
+                for item, doc_id in zip(paragraphs, doc_ids)
             ],
         )
         connection.commit()
     finally:
         connection.close()
+
+
+def _drop_generation(data_dir: Path, filename: str, generation: str) -> None:
+    if not generation or not _lexical_path(data_dir).exists():
+        return
+    connection = _lexical(data_dir)
+    try:
+        connection.execute(
+            "DELETE FROM passages WHERE filename = ? AND generation = ?",
+            (filename, generation),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _drop_other_generations(collection, data_dir: Path, filename: str, generation: str) -> None:
+    found = collection.get(where={"filename": filename}, include=["metadatas"])
+    stale = [
+        chunk_id
+        for chunk_id, meta in zip(found.get("ids") or [], found.get("metadatas") or [])
+        if (meta or {}).get("generation") != generation
+    ]
+    if stale:
+        _delete_ids(collection, stale)
+    if not _lexical_path(data_dir).exists():
+        return
+    connection = _lexical(data_dir)
+    try:
+        connection.execute(
+            """
+            DELETE FROM passages
+            WHERE filename = ? AND (generation IS NULL OR generation != ?)
+            """,
+            (filename, generation),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _verify_generation(
+    collection,
+    data_dir: Path,
+    filename: str,
+    generation: str,
+    paragraphs: list[dict],
+    doc_ids: list[str],
+) -> None:
+    found = collection.get(
+        where={"$and": [{"filename": filename}, {"generation": generation}]},
+        include=["documents", "metadatas"],
+    )
+    chroma_rows = sorted(
+        (int(meta["page"]), document, chunk_id)
+        for chunk_id, document, meta in zip(
+            found.get("ids") or [],
+            found.get("documents") or [],
+            found.get("metadatas") or [],
+        )
+    )
+    expected = sorted(
+        (item["page"], item["text"], doc_id)
+        for item, doc_id in zip(paragraphs, doc_ids)
+    )
+    if chroma_rows != expected:
+        raise RuntimeError("chroma generation does not match the paragraphs")
+    connection = _lexical(data_dir)
+    try:
+        rows = connection.execute(
+            """
+            SELECT body, page, doc_id FROM passages
+            WHERE filename = ? AND generation = ?
+            """,
+            (filename, generation),
+        ).fetchall()
+    finally:
+        connection.close()
+    lexical_rows = sorted((int(page), body, doc_id) for body, page, doc_id in rows)
+    if lexical_rows != expected:
+        raise RuntimeError("lexical generation does not match the paragraphs")
+
+
+def _active_generations(data_dir: Path) -> dict[str, str]:
+    files = load_manifest(data_dir).get("files") or {}
+    return {
+        name: record.get("generation") or ""
+        for name, record in files.items()
+        if record.get("generation")
+    }
 
 
 def _fts_query(text: str) -> str:
@@ -778,7 +918,7 @@ def _lexical_hits(query: str, data_dir: Path, limit: int = 24) -> list[dict]:
     try:
         rows = connection.execute(
             """
-            SELECT body, filename, title, page, kind
+            SELECT body, filename, title, page, kind, generation
             FROM passages
             WHERE passages MATCH ?
             ORDER BY bm25(passages)
@@ -790,8 +930,12 @@ def _lexical_hits(query: str, data_dir: Path, limit: int = 24) -> list[dict]:
         return []
     finally:
         connection.close()
+    active = _active_generations(data_dir)
     hits = []
-    for body, filename, title, page, kind in rows:
+    for body, filename, title, page, kind, generation in rows:
+        wanted = active.get(filename)
+        if wanted and generation != wanted:
+            continue
         hits.append(
             {
                 "text": body,
@@ -856,6 +1000,7 @@ def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
         return []
     collection = _collection(data_dir)
     total = collection.count()
+    active = _active_generations(data_dir)
     dense_hits = []
     if total:
         vector = embed([query])[0]
@@ -878,6 +1023,9 @@ def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
                 "score": 1.0 - float(distance),
                 "from_bm25": False,
             }
+            wanted = active.get(meta["filename"])
+            if wanted and (meta.get("generation") or "") != wanted:
+                continue
             if meta.get("section"):
                 hit["section"] = meta["section"]
             dense_hits.append(hit)
