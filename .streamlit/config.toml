@@ -1,0 +1,16 @@
+[server]
+address = "127.0.0.1"
+headless = true
+fileWatcherType = "poll"
+folderWatchBlacklist = ["data", "pdf"]
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#1f4b3a"
+backgroundColor = "#f7f4ee"
+secondaryBackgroundColor = "#efeae2"
+textColor = "#1c1a17"
+font = "serif"
