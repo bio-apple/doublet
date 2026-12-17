@@ -10,6 +10,7 @@ from unittest.mock import patch
 from doublet_rag.answer import parse_answer
 from doublet_rag.ask import answer_question
 from doublet_rag.corpus import (
+    blocks_to_paragraphs,
     clean_block,
     fuse_hits,
     is_reference_heading,
@@ -214,20 +215,86 @@ class SyncTests(unittest.TestCase):
         self.assertNotIn("Smith A", blob)
         self.assertEqual(paragraphs[0]["page"], 1)
 
-    def test_table_caption_is_its_own_citation(self):
+    def test_table_caption_merges_with_following_rows(self):
         _title, reason, paragraphs = paragraphs_from_document(
             [
                 {
                     "type": "text",
                     "text": "Table 1. Doublet rates across eight callers.",
                     "page_idx": 2,
-                }
+                },
+                {
+                    "type": "text",
+                    "text": "Scrublet 4.2% DoubletFinder 5.1% on the same droplets today.",
+                    "page_idx": 2,
+                },
             ],
             "paper",
         )
         self.assertEqual(reason, "")
+        self.assertEqual(len(paragraphs), 1)
         self.assertEqual(paragraphs[0]["kind"], "table")
         self.assertEqual(paragraphs[0]["page"], 3)
+        self.assertIn("Scrublet", paragraphs[0]["text"])
+        self.assertIn("Table 1", paragraphs[0]["text"])
+
+    def test_embed_failure_keeps_previous_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / "pdf"
+            data_dir = root / "data"
+            pdf_dir.mkdir()
+            bodies: dict[str, str] = {}
+            body = (
+                "Quartz velvet calibration occupy callers in a doublet paragraph "
+                "that is long enough to be stored."
+            )
+            write_pdf(pdf_dir, "note.pdf", body, bodies)
+            calls = {"n": 0}
+
+            def embed(texts):
+                calls["n"] += 1
+                if calls["n"] > 1:
+                    raise RuntimeError("embed failed")
+                return fake_embed(texts)
+
+            with stored_text(bodies):
+                sync(pdf_dir, data_dir, embed)
+                revised = (
+                    "Brand new paragraph about triplets that is also long enough "
+                    "for indexing but should not replace the old vectors yet."
+                )
+                write_pdf(pdf_dir, "note.pdf", revised, bodies)
+                sync(pdf_dir, data_dir, embed)
+                hits = retrieve("quartz velvet calibration occupy", data_dir, fake_embed)
+                self.assertEqual(len(hits), 1)
+                self.assertIn("quartz", hits[0]["text"].lower())
+                self.assertNotIn("triplet", hits[0]["text"].lower())
+
+
+class ChunkingTests(unittest.TestCase):
+    def test_long_block_splits_without_overlap(self):
+        first = ("Alpha " * 120).strip() + "."
+        second = ("Beta " * 120).strip() + "?"
+        third = ("Gamma " * 10).strip() + "."
+        text = f"{first} {second} {third}"
+        paragraphs = blocks_to_paragraphs([(text, 1)])
+        self.assertGreater(len(paragraphs), 1)
+        joined = " ".join(item["text"] for item in paragraphs)
+        self.assertEqual(joined.replace(" ", ""), text.replace(" ", ""))
+        for left, right in zip(paragraphs, paragraphs[1:]):
+            self.assertFalse(left["text"] in right["text"])
+
+    def test_results_heading_not_indexed(self):
+        body = (
+            "Doublet rates rose when more cells were loaded into each droplet "
+            "in the benchmark study described in this section."
+        )
+        paragraphs = blocks_to_paragraphs([("RESULTS", 2), (body, 2)])
+        texts = [item["text"] for item in paragraphs]
+        self.assertNotIn("RESULTS", texts)
+        self.assertEqual(len(paragraphs), 1)
+        self.assertEqual(paragraphs[0]["section"], "results")
 
 
 class AskTests(unittest.TestCase):

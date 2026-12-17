@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -17,7 +18,10 @@ MIN_SENTENCE = 20
 MIN_SIMILARITY = 0.40
 MAX_HITS = 6
 MAX_PER_PAPER = 2
-PARSER_ID = "mineru-pdftext-hybrid-v1"
+MAX_CHUNK_CHARS = 1200
+MAX_TABLE_CHARS = 2000
+TAIL_MERGE_CHARS = 80
+PARSER_ID = "mineru-pdftext-hybrid-v2"
 REF_HEADING = re.compile(
     r"^(references|bibliography|literature cited|参考文献)\b",
     re.IGNORECASE,
@@ -27,6 +31,34 @@ TABLE_CAPTION = re.compile(r"^(table|表)\s*\d", re.IGNORECASE)
 SENTENCE_END = re.compile(r"[.?!。！？]$")
 SKIP_BLOCK_TYPES = {"header", "footer", "page_number", "aside_text"}
 REFERENCE_TYPES = {"ref_text", "reference"}
+_SECTION_HEADING_RES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"^(?:\d+\.?\s*)?abstract\s*:?\s*$", re.IGNORECASE), "abstract"),
+    (re.compile(r"^(?:\d+\.?\s*)?introduction\s*:?\s*$", re.IGNORECASE), "introduction"),
+    (
+        re.compile(
+            r"^(?:\d+\.?\s*)?(?:materials\s+and\s+methods|methods)\s*:?\s*$",
+            re.IGNORECASE,
+        ),
+        "methods",
+    ),
+    (re.compile(r"^(?:\d+\.?\s*)?results\s*:?\s*$", re.IGNORECASE), "results"),
+    (re.compile(r"^(?:\d+\.?\s*)?discussion\s*:?\s*$", re.IGNORECASE), "discussion"),
+    (re.compile(r"^(?:\d+\.?\s*)?conclusions?\s*:?\s*$", re.IGNORECASE), "conclusion"),
+]
+TABLE_FRAGMENT_WORDS = frozenset(
+    word.lower()
+    for word in (
+        "Method",
+        "Methods",
+        "Continued",
+        "Value",
+        "Values",
+        "Note",
+        "Notes",
+        "NA",
+        "N/A",
+    )
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -70,6 +102,16 @@ def is_reference_heading(text: str) -> bool:
     return bool(REF_HEADING.match(text.strip()))
 
 
+def section_heading_label(text: str) -> str | None:
+    stripped = text.strip()
+    if len(stripped) > 100 or SENTENCE_END.search(stripped):
+        return None
+    for pattern, label in _SECTION_HEADING_RES:
+        if pattern.match(stripped):
+            return label
+    return None
+
+
 def text_kind(text: str) -> str:
     if TABLE_CAPTION.match(text):
         return "table"
@@ -85,6 +127,156 @@ def keep_text(text: str) -> bool:
     if len(text) < MIN_SENTENCE:
         return False
     return bool(SENTENCE_END.search(text) or text_kind(text) != "paragraph")
+
+
+def is_table_cell_fragment(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped or TABLE_CAPTION.match(stripped):
+        return False
+    if len(stripped) >= MIN_SENTENCE and SENTENCE_END.search(stripped):
+        return False
+    if len(stripped) >= MIN_CHARS:
+        return False
+    if stripped.lower() in TABLE_FRAGMENT_WORDS:
+        return True
+    if " " not in stripped and len(stripped) < MIN_SENTENCE:
+        return True
+    return False
+
+
+def split_on_sentences(text: str, max_len: int) -> list[str]:
+    if len(text) <= max_len:
+        return [text]
+    parts = re.split(r"(?<=[.?!。！？])\s+", text)
+    chunks: list[str] = []
+    current = ""
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        candidate = f"{current} {part}".strip() if current else part
+        if current and len(candidate) > max_len:
+            chunks.append(current)
+            current = part
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    if not chunks:
+        chunks = [text[i : i + max_len] for i in range(0, len(text), max_len)]
+    if len(chunks) >= 2 and len(chunks[-1]) < TAIL_MERGE_CHARS:
+        chunks[-2] = f"{chunks[-2]} {chunks[-1]}".strip()
+        chunks.pop()
+    return chunks
+
+
+def _append_citation(
+    paragraphs: list[dict],
+    text: str,
+    page: int,
+    kind: str,
+    section: str,
+    max_len: int,
+) -> None:
+    for piece in split_on_sentences(text, max_len):
+        if kind == "paragraph" and not keep_text(piece):
+            continue
+        entry: dict = {"page": page, "text": piece, "kind": kind}
+        if section and kind == "paragraph":
+            entry["section"] = section
+        paragraphs.append(entry)
+
+
+class _BlockCollector:
+    def __init__(self) -> None:
+        self.paragraphs: list[dict] = []
+        self.in_refs = False
+        self.section = ""
+        self._table_page: int | None = None
+        self._table_parts: list[str] = []
+
+    def _flush_table(self) -> None:
+        if not self._table_parts:
+            self._table_page = None
+            return
+        merged = " ".join(self._table_parts)
+        page = self._table_page or 1
+        _append_citation(self.paragraphs, merged, page, "table", "", MAX_TABLE_CHARS)
+        self._table_parts = []
+        self._table_page = None
+
+    def _body_block(self, text: str, page: int) -> None:
+        self._flush_table()
+        kind = text_kind(text)
+        _append_citation(
+            self.paragraphs,
+            text,
+            page,
+            kind,
+            self.section if kind == "paragraph" else "",
+            MAX_CHUNK_CHARS,
+        )
+
+    def _table_block(self, text: str, page: int) -> None:
+        if self._table_page is not None and page != self._table_page:
+            self._flush_table()
+        if is_table_cell_fragment(text) and self._table_page == page:
+            if self._table_parts:
+                self._table_parts.append(text)
+            return
+        if self._table_page is None:
+            self._table_page = page
+        self._table_parts.append(text)
+
+    def _continues_table(self, text: str, page: int) -> bool:
+        if self._table_page is None or page != self._table_page:
+            return False
+        if section_heading_label(text) or is_reference_heading(text):
+            return False
+        if TABLE_CAPTION.match(text) or is_table_cell_fragment(text):
+            return True
+        if text_kind(text) == "table":
+            return True
+        if len(text) < MIN_CHARS and not SENTENCE_END.search(text):
+            return True
+        if keep_text(text) and text_kind(text) == "paragraph" and len(text) >= MIN_CHARS:
+            return False
+        return True
+
+    def feed(self, text: str, page: int) -> None:
+        if self.in_refs:
+            return
+        if is_reference_heading(text):
+            self.in_refs = True
+            self._flush_table()
+            return
+        label = section_heading_label(text)
+        if label:
+            self.section = label
+            self._flush_table()
+            return
+        if TABLE_CAPTION.match(text):
+            self._table_block(text, page)
+            return
+        if self._continues_table(text, page):
+            self._table_block(text, page)
+            return
+        if is_table_cell_fragment(text):
+            return
+        if not keep_text(text):
+            return
+        self._body_block(text, page)
+
+    def finish(self) -> list[dict]:
+        self._flush_table()
+        return self.paragraphs
+
+
+def blocks_to_paragraphs(blocks: list[tuple[str, int]]) -> list[dict]:
+    collector = _BlockCollector()
+    for text, page in blocks:
+        collector.feed(text, page)
+    return collector.finish()
 
 
 def _span_text(content) -> str:
@@ -207,7 +399,7 @@ def paragraphs_from_document(items: list, fallback_title: str) -> tuple[str, str
         return fallback_title, "没有页面，未纳入", []
     title = ""
     raw_chars = 0
-    paragraphs: list[dict] = []
+    blocks: list[tuple[str, int]] = []
     in_refs = False
     for item in items:
         kind = item.get("type") or ""
@@ -224,10 +416,9 @@ def paragraphs_from_document(items: list, fallback_title: str) -> tuple[str, str
         if in_refs or subtype in REFERENCE_TYPES or kind in REFERENCE_TYPES or is_reference_heading(text):
             in_refs = True
             continue
-        if not keep_text(text):
-            continue
-        paragraphs.append({"page": page_no, "text": text, "kind": text_kind(text)})
+        blocks.append((text, page_no))
     title = title or fallback_title
+    paragraphs = blocks_to_paragraphs(blocks)
     if paragraphs:
         return title, "", paragraphs
     if raw_chars < 40:
@@ -254,7 +445,7 @@ def extract_paper(path: Path) -> tuple[str, str, list[dict]]:
             return path.stem, "没有页面，未纳入", []
         title = title_from_page_data(get_page(document[0])) or path.stem
         raw_chars = 0
-        paragraphs: list[dict] = []
+        blocks: list[tuple[str, int]] = []
         in_refs = False
         for index in range(page_count):
             page_no = index + 1
@@ -269,11 +460,8 @@ def extract_paper(path: Path) -> tuple[str, str, list[dict]]:
                 if is_reference_heading(text):
                     in_refs = True
                     break
-                if not keep_text(text):
-                    continue
-                paragraphs.append(
-                    {"page": page_no, "text": text, "kind": text_kind(text)}
-                )
+                blocks.append((text, page_no))
+        paragraphs = blocks_to_paragraphs(blocks)
         if paragraphs:
             return title, "", paragraphs
         if raw_chars < 40:
@@ -295,9 +483,13 @@ def load_manifest(data_dir: Path) -> dict:
 def save_manifest(data_dir: Path, manifest: dict) -> None:
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
-    (data_dir / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2)
-    )
+    path = data_dir / "manifest.json"
+    tmp = path.with_name("manifest.json.tmp")
+    payload = json.dumps(manifest, ensure_ascii=False, indent=2)
+    tmp.write_text(payload, encoding="utf-8")
+    with tmp.open("rb") as handle:
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
 
 
 def sidebar_rows(pdf_dir: Path, manifest: dict) -> list[dict]:
@@ -344,9 +536,69 @@ def _count_file(collection, filename: str) -> int:
     return len(found.get("ids") or [])
 
 
+def _ids_for_file(collection, filename: str) -> list[str]:
+    found = collection.get(where={"filename": filename})
+    return list(found.get("ids") or [])
+
+
 def _drop_file(collection, filename: str) -> None:
     if _count_file(collection, filename):
         collection.delete(where={"filename": filename})
+
+
+def _delete_ids(collection, ids: list[str]) -> None:
+    for start in range(0, len(ids), 128):
+        collection.delete(ids=ids[start : start + 128])
+
+
+def _chunk_id(digest: str, index: int) -> str:
+    return f"{PARSER_ID}:{digest[:16]}:{index}"
+
+
+def _index_file(
+    collection,
+    name: str,
+    digest: str,
+    title: str,
+    paragraphs: list[dict],
+    vectors: list,
+    data_dir: Path,
+) -> None:
+    new_ids = [_chunk_id(digest, index) for index in range(len(paragraphs))]
+    metadatas = []
+    for item in paragraphs:
+        meta = {
+            "filename": name,
+            "title": title,
+            "page": item["page"],
+            "sha256": digest,
+            "kind": item.get("kind") or "paragraph",
+        }
+        if item.get("section"):
+            meta["section"] = item["section"]
+        metadatas.append(meta)
+    documents = [item["text"] for item in paragraphs]
+    try:
+        for start in range(0, len(new_ids), 128):
+            end = start + 128
+            collection.add(
+                ids=new_ids[start:end],
+                embeddings=vectors[start:end],
+                documents=documents[start:end],
+                metadatas=metadatas[start:end],
+            )
+        on_file = _ids_for_file(collection, name)
+        new_set = set(new_ids)
+        added = [chunk_id for chunk_id in on_file if chunk_id in new_set]
+        if len(added) != len(paragraphs):
+            raise RuntimeError("chroma count mismatch after add")
+        stale = [chunk_id for chunk_id in on_file if chunk_id not in new_set]
+        if stale:
+            _delete_ids(collection, stale)
+        _replace_lexical(data_dir, name, paragraphs, title)
+    except Exception:
+        _delete_ids(collection, new_ids)
+        raise
 
 
 def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
@@ -387,9 +639,9 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
         on_progress(f"正在处理：{name}")
         changed = True
         title, reason, paragraphs = extract_paper(path)
-        _drop_file(collection, name)
-        _drop_lexical(data_dir, name)
         if reason or not paragraphs:
+            _drop_file(collection, name)
+            _drop_lexical(data_dir, name)
             files[name] = {
                 "filename": name,
                 "title": title,
@@ -404,28 +656,18 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
             continue
 
         on_progress(f"正在把段落变成向量：{title}")
-        vectors = embed([item["text"] for item in paragraphs])
-        ids = [f"{digest[:16]}:{index}" for index in range(len(paragraphs))]
-        metadatas = [
-            {
-                "filename": name,
-                "title": title,
-                "page": item["page"],
-                "sha256": digest,
-                "kind": item.get("kind") or "paragraph",
-            }
-            for item in paragraphs
-        ]
-        _replace_lexical(data_dir, name, paragraphs, title)
-        documents = [item["text"] for item in paragraphs]
-        for start in range(0, len(ids), 128):
-            end = start + 128
-            collection.add(
-                ids=ids[start:end],
-                embeddings=vectors[start:end],
-                documents=documents[start:end],
-                metadatas=metadatas[start:end],
-            )
+        try:
+            vectors = embed([item["text"] for item in paragraphs])
+        except Exception:
+            on_progress(f"向量化失败，保留旧索引：{name}")
+            continue
+
+        try:
+            _index_file(collection, name, digest, title, paragraphs, vectors, data_dir)
+        except Exception:
+            on_progress(f"写入索引失败，保留旧索引：{name}")
+            continue
+
         files[name] = {
             "filename": name,
             "title": title,
@@ -611,18 +853,25 @@ def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
             found["metadatas"][0],
             found["distances"][0],
         ):
-            dense_hits.append(
-                {
-                    "text": text,
-                    "title": meta["title"],
-                    "page": int(meta["page"]),
-                    "filename": meta["filename"],
-                    "kind": meta.get("kind") or "paragraph",
-                    "score": 1.0 - float(distance),
-                    "from_bm25": False,
-                }
-            )
-    return select_hits(fuse_hits(dense_hits, _lexical_hits(query, data_dir)))
+            hit = {
+                "text": text,
+                "title": meta["title"],
+                "page": int(meta["page"]),
+                "filename": meta["filename"],
+                "kind": meta.get("kind") or "paragraph",
+                "score": 1.0 - float(distance),
+                "from_bm25": False,
+            }
+            if meta.get("section"):
+                hit["section"] = meta["section"]
+            dense_hits.append(hit)
+    lexical = _lexical_hits(query, data_dir)
+    keyed = {(h["filename"], h["page"], h["text"]): h for h in dense_hits}
+    for hit in lexical:
+        key = (hit["filename"], hit["page"], hit["text"])
+        if key in keyed and keyed[key].get("section"):
+            hit["section"] = keyed[key]["section"]
+    return select_hits(fuse_hits(dense_hits, lexical))
 
 
 def retrieval_query(previous: str | None, current: str) -> str:

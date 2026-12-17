@@ -17,6 +17,10 @@ _A literature-grounded AI assistant for single-cell doublet detection._
 - 不编造文献里没有的数字或结论
 - 对话不持久保存（关掉页面即消失）
 
+## 系统要求
+
+需要 **macOS** 和 **Apple Silicon**（M 系列）。生成模型通过 MLX 在本机 GPU 上运行，不提供 CPU、CUDA 或其他推理后端。内存建议 16GB 以上；这台机器按 24GB 来用。
+
 ## 使用
 
 ```bash

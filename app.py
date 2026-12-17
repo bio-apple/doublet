@@ -59,8 +59,23 @@ def draw_sidebar(rows: list[dict]) -> None:
 
 def draw_citations(citations: list[dict]) -> None:
     kind_labels = {"table": "表格", "figure": "图注"}
+    section_labels = {
+        "abstract": "摘要",
+        "introduction": "引言",
+        "methods": "方法",
+        "results": "结果",
+        "discussion": "讨论",
+        "conclusion": "结论",
+    }
     for index, citation in enumerate(citations, start=1):
-        prefix = kind_labels.get(citation.get("kind") or "", "")
+        bits: list[str] = []
+        section = citation.get("section") or ""
+        if section:
+            bits.append(section_labels.get(section, section))
+        kind = kind_labels.get(citation.get("kind") or "", "")
+        if kind:
+            bits.append(kind)
+        prefix = " · ".join(bits)
         label = f"[{index}] {prefix + ' · ' if prefix else ''}{citation['title']} · 第{citation['page']}页"
         with st.expander(label):
             if citation.get("gloss"):

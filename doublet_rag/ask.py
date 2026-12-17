@@ -34,14 +34,15 @@ def answer_question(
     conclusion, glosses = generate(question, hits, previous)
     citations = []
     for hit, gloss in zip(hits, glosses):
-        citations.append(
-            {
-                "title": hit["title"],
-                "page": hit["page"],
-                "filename": hit["filename"],
-                "text": hit["text"],
-                "kind": hit.get("kind") or "paragraph",
-                "gloss": gloss,
-            }
-        )
+        row = {
+            "title": hit["title"],
+            "page": hit["page"],
+            "filename": hit["filename"],
+            "text": hit["text"],
+            "kind": hit.get("kind") or "paragraph",
+            "gloss": gloss,
+        }
+        if hit.get("section"):
+            row["section"] = hit["section"]
+        citations.append(row)
     return {"conclusion": conclusion, "citations": citations}

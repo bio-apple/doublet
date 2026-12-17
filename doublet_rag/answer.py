@@ -36,10 +36,21 @@ def build_user_prompt(question: str, passages: list[dict], previous: str | None)
     if previous and previous.strip():
         parts.append("上一问（只帮助理解指代，不是依据）：\n" + previous.strip())
     parts.append("当前问题：\n" + question.strip())
-    labels = {"table": "表格", "figure": "图注", "paragraph": "正文"}
+    kind_labels = {"table": "表格", "figure": "图注", "paragraph": "正文"}
+    section_labels = {
+        "abstract": "摘要",
+        "introduction": "引言",
+        "methods": "方法",
+        "results": "结果",
+        "discussion": "讨论",
+        "conclusion": "结论",
+    }
     parts.append("段落：")
     for index, passage in enumerate(passages, start=1):
-        label = labels.get(passage.get("kind") or "paragraph", "正文")
+        label = kind_labels.get(passage.get("kind") or "paragraph", "正文")
+        section = passage.get("section") or ""
+        if section:
+            label = f"{section_labels.get(section, section)} · {label}"
         parts.append(
             f"[{index}] {label} · 论文：{passage['title']} 第{passage['page']}页\n"
             f"<<<PAPER>>>\n{passage['text']}\n<<<END PAPER>>>"
