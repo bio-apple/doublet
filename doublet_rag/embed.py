@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+EMBEDDING_MODEL = "BAAI/bge-m3"
+EMBEDDING_DIM = 1024
+
 _model = None
 
 
@@ -25,5 +28,5 @@ def _load():
         from sentence_transformers import SentenceTransformer
 
         device = "mps" if torch.backends.mps.is_available() else "cpu"
-        _model = SentenceTransformer("BAAI/bge-m3", device=device)
+        _model = SentenceTransformer(EMBEDDING_MODEL, device=device)
     return _model

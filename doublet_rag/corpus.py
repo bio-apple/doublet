@@ -9,6 +9,8 @@ import re
 import sqlite3
 from pathlib import Path
 
+from doublet_rag.embed import EMBEDDING_DIM, EMBEDDING_MODEL
+
 ROOT = Path(__file__).resolve().parents[1]
 PDF_DIR = ROOT / "pdf"
 DATA_DIR = ROOT / "data"
@@ -551,6 +553,12 @@ def _delete_ids(collection, ids: list[str]) -> None:
         collection.delete(ids=ids[start : start + 128])
 
 
+def vectors_ready(vectors: list, count: int) -> bool:
+    if len(vectors) != count or count == 0:
+        return False
+    return all(len(vector) == EMBEDDING_DIM for vector in vectors)
+
+
 def _chunk_id(digest: str, index: int) -> str:
     return f"{PARSER_ID}:{digest[:16]}:{index}"
 
@@ -633,7 +641,11 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
         ):
             if record.get("status") == "excluded":
                 continue
-            if record.get("status") == "included" and _count_file(collection, name) == record.get("chunks"):
+            if (
+                record.get("status") == "included"
+                and record.get("embedding_model") == EMBEDDING_MODEL
+                and _count_file(collection, name) == record.get("chunks")
+            ):
                 continue
 
         on_progress(f"正在处理：{name}")
@@ -661,6 +673,9 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
         except Exception:
             on_progress(f"向量化失败，保留旧索引：{name}")
             continue
+        if not vectors_ready(vectors, len(paragraphs)):
+            on_progress(f"向量条数或长度不符，保留旧索引：{name}")
+            continue
 
         try:
             _index_file(collection, name, digest, title, paragraphs, vectors, data_dir)
@@ -676,6 +691,7 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
             "chunks": len(paragraphs),
             "sha256": digest,
             "parser": PARSER_ID,
+            "embedding_model": EMBEDDING_MODEL,
         }
         save_manifest(data_dir, manifest)
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from doublet_rag.answer import parse_answer
+from doublet_rag.embed import EMBEDDING_DIM, EMBEDDING_MODEL
 from doublet_rag.ask import answer_question
 from doublet_rag.corpus import (
     blocks_to_paragraphs,
@@ -15,8 +16,10 @@ from doublet_rag.corpus import (
     fuse_hits,
     is_reference_heading,
     keep_text,
+    load_manifest,
     paragraphs_from_document,
     title_from_page_data,
+    vectors_ready,
     retrieve,
     retrieval_query,
     select_hits,
@@ -27,9 +30,9 @@ from doublet_rag.corpus import (
 def fake_embed(texts):
     vectors = []
     for text in texts:
-        values = [0.0] * 256
+        values = [0.0] * EMBEDDING_DIM
         for token in re.findall(r"[a-z0-9]+", text.lower()):
-            values[hash(token) % 256] += 1.0
+            values[hash(token) % EMBEDDING_DIM] += 1.0
         norm = sum(value * value for value in values) ** 0.5 or 1.0
         vectors.append([value / norm for value in values])
     return vectors
@@ -270,6 +273,42 @@ class SyncTests(unittest.TestCase):
                 self.assertEqual(len(hits), 1)
                 self.assertIn("quartz", hits[0]["text"].lower())
                 self.assertNotIn("triplet", hits[0]["text"].lower())
+                record = load_manifest(data_dir)["files"]["note.pdf"]
+                self.assertEqual(record["embedding_model"], EMBEDDING_MODEL)
+
+    def test_wrong_vector_width_keeps_the_previous_index(self):
+        self.assertFalse(vectors_ready([[0.0] * 4], 1))
+        self.assertFalse(vectors_ready([], 1))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / "pdf"
+            data_dir = root / "data"
+            pdf_dir.mkdir()
+            bodies: dict[str, str] = {}
+            body = (
+                "Quartz velvet calibration occupy callers in a doublet paragraph "
+                "that is long enough to be stored."
+            )
+            write_pdf(pdf_dir, "note.pdf", body, bodies)
+            calls = {"n": 0}
+
+            def embed(texts):
+                calls["n"] += 1
+                if calls["n"] > 1:
+                    return [[0.0, 1.0] for _ in texts]
+                return fake_embed(texts)
+
+            with stored_text(bodies):
+                sync(pdf_dir, data_dir, embed)
+                revised = (
+                    "Brand new paragraph about triplets that is also long enough "
+                    "for indexing but should not replace the old vectors yet."
+                )
+                write_pdf(pdf_dir, "note.pdf", revised, bodies)
+                sync(pdf_dir, data_dir, embed)
+                hits = retrieve("quartz velvet calibration occupy", data_dir, fake_embed)
+                self.assertEqual(len(hits), 1)
+                self.assertIn("quartz", hits[0]["text"].lower())
 
 
 class ChunkingTests(unittest.TestCase):
