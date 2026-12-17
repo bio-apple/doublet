@@ -86,6 +86,24 @@ class ParseTests(unittest.TestCase):
         self.assertIn("[1]", conclusion)
         self.assertNotIn("[9]", conclusion)
 
+    def test_mid_sentence_bracket_is_left_alone(self):
+        conclusion, _glosses = parse_answer(
+            "结论：原文写过 [12]，双胞率上升。[1]\n释义：\n1. 一段。",
+            1,
+        )
+        self.assertIn("[12]", conclusion)
+        self.assertIn("[1]", conclusion)
+
+    def test_sections_parse_in_either_order(self):
+        conclusion, glosses = parse_answer("释义：\n1. 先写释义。\n结论：双胞率上升。[1]", 1)
+        self.assertEqual(conclusion, "双胞率上升。[1]")
+        self.assertEqual(glosses, ["先写释义。"])
+
+    def test_missing_conclusion_does_not_reuse_the_gloss(self):
+        conclusion, glosses = parse_answer("释义：\n1. 只有释义。", 1)
+        self.assertEqual(conclusion, "库里没有依据。")
+        self.assertEqual(glosses, ["只有释义。"])
+
     def test_title_joins_front_page_lines(self):
         page = {
             "blocks": [

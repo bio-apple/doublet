@@ -1,6 +1,6 @@
-streamlit>=1.40
-chromadb>=0.6
-sentence-transformers>=3.0
-mineru>=3.4,<4
-pypdfium2>=4.30
-mlx-lm>=0.31
+streamlit>=1.40,<2
+chromadb>=0.6,<2
+sentence-transformers>=3.0,<7
+mineru==3.4.5
+pypdfium2>=4.30,<6
+mlx-lm>=0.31,<0.32

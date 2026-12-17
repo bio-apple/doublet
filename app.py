@@ -24,7 +24,7 @@ def page_png(filename: str, page: int) -> bytes:
     document = pdfium.PdfDocument(path)
     try:
         pdf_page = document[page - 1]
-        bitmap = pdf_page.render(scale=1.7)
+        bitmap = pdf_page.render(scale=2)
         image = bitmap.to_pil()
         buffer = BytesIO()
         image.save(buffer, format="PNG")
@@ -96,15 +96,26 @@ def ask(question: str, previous: str | None) -> None:
         def on_progress(message: str) -> None:
             status.write(message)
 
-        result = answer_question(
-            PDF_DIR,
-            DATA_DIR,
-            question,
-            previous,
-            embed_texts,
-            generate_answer,
-            on_progress,
-        )
+        try:
+            result = answer_question(
+                PDF_DIR,
+                DATA_DIR,
+                question,
+                previous,
+                embed_texts,
+                generate_answer,
+                on_progress,
+            )
+        except Exception:
+            status.update(label="这次没有写成", state="error", expanded=False)
+            st.session_state.messages.append(
+                {
+                    "role": "assistant",
+                    "content": "这次没有写成。请再问一次。",
+                    "citations": [],
+                }
+            )
+            return
         status.update(label="文献已对齐", state="complete", expanded=False)
 
     st.session_state.messages.append(

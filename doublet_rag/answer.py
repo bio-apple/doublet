@@ -20,15 +20,26 @@ _PACK = None
 
 
 def bind_passage_marks(conclusion: str, count: int) -> str:
-    """Drop passage numbers the retrieval did not return."""
+    """Check passage numbers that sit at the end of a sentence."""
 
     def keep(match: re.Match) -> str:
-        number = int(match.group(1))
-        if 1 <= number <= count:
-            return match.group(0)
-        return ""
+        numbers = [int(number) for number in re.findall(r"\[(\d+)\]", match.group(0))]
+        kept = "".join(f"[{number}]" for number in numbers if 1 <= number <= count)
+        return match.group(1) + kept
 
-    return re.sub(r"\[(\d+)\]", keep, conclusion).strip()
+    text = re.sub(r"([。！？.!?])(\s*\[\d+\])+", keep, conclusion)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    return text.strip()
+
+
+def _marked_span(text: str, label: str, other: str) -> str | None:
+    match = re.search(rf"{label}\s*[:：]", text)
+    if not match:
+        return None
+    rest = text[match.end() :]
+    stop = re.search(rf"\n?\s*{other}\s*[:：]", rest)
+    body = rest[: stop.start()] if stop else rest
+    return body.strip()
 
 
 def build_user_prompt(question: str, passages: list[dict], previous: str | None) -> str:
@@ -60,18 +71,15 @@ def build_user_prompt(question: str, passages: list[dict], previous: str | None)
 
 def parse_answer(text: str, count: int) -> tuple[str, list[str]]:
     text = (text or "").strip()
-    conclusion = text
     glosses = [""] * count
-    found = re.search(
-        r"结论\s*[:：]\s*(.*?)(?=\n\s*释义\s*[:：]|\Z)",
-        text,
-        re.DOTALL,
-    )
-    if found:
-        conclusion = found.group(1).strip()
-    gloss_block = re.search(r"释义\s*[:：]\s*(.*)\Z", text, re.DOTALL)
+    conclusion = _marked_span(text, "结论", "释义")
+    if conclusion is None:
+        gloss_at = re.search(r"释义\s*[:：]", text)
+        before = text[: gloss_at.start()].strip() if gloss_at else text
+        conclusion = before or "库里没有依据。"
+    gloss_block = _marked_span(text, "释义", "结论")
     if gloss_block:
-        for line in gloss_block.group(1).splitlines():
+        for line in gloss_block.splitlines():
             match = re.match(r"\s*(\d+)\s*[.、]\s*(.*)", line)
             if not match:
                 continue
@@ -111,7 +119,7 @@ def generate_answer(
         model,
         tokenizer,
         prompt=prompt,
-        max_tokens=800,
+        max_tokens=1200,
         sampler=make_sampler(temp=0.0),
         verbose=False,
     )

@@ -13,7 +13,7 @@ export REQUESTS_CA_BUNDLE="$CERT"
 export CURL_CA_BUNDLE="$CERT"
 export PYTHONPATH="${PWD}${PYTHONPATH:+:${PYTHONPATH}}"
 python3 -c "import streamlit, chromadb, sentence_transformers, mineru.utils.pdf_text_tool, pypdfium2" \
-  || python3 -m pip install -r requirements.txt
+  || { echo "请先运行：python3 -m pip install -r requirements.txt" >&2; exit 1; }
 if [[ "$(uname -s)" == Darwin ]]; then
   (sleep 2 && open "http://127.0.0.1:8501") &
 fi

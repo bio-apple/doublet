@@ -9,6 +9,7 @@ _A literature-grounded AI assistant for single-cell doublet detection._
 - 读取并索引 `pdf/` 里的 PDF（文字层；扫描版无文字则标为未纳入）
 - 用 BGE-M3 向量检索 + ChromaDB
 - 用本机 MLX 上的 Qwen3-4B-Instruct 生成中文回答
+- PDF 只读文字层（MinerU 的文字层读取，不是版面分析流水线）
 - 每条依据可点开对应 PDF 页
 
 ## 本项目不做什么
@@ -24,6 +25,7 @@ _A literature-grounded AI assistant for single-cell doublet detection._
 ## 使用
 
 ```bash
+python3 -m pip install -r requirements.txt
 ./start.sh
 ```
 
