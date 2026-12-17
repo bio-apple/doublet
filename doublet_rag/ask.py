@@ -40,6 +40,7 @@ def answer_question(
                 "page": hit["page"],
                 "filename": hit["filename"],
                 "text": hit["text"],
+                "kind": hit.get("kind") or "paragraph",
                 "gloss": gloss,
             }
         )

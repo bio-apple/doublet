@@ -1,4 +1,4 @@
-"""Browser UI for doublet literature questions."""
+"""Streamlit UI for the literature-grounded doublet-detection assistant."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from doublet_rag.ask import answer_question
 from doublet_rag.corpus import DATA_DIR, PDF_DIR, load_manifest, sidebar_rows
 from doublet_rag.embed import embed_texts
 
-st.set_page_config(page_title="双胞文献问答", layout="wide")
+st.set_page_config(page_title="单细胞双胞检测文献智能助手", layout="wide")
 
 
 def page_png(filename: str, page: int) -> bytes:
@@ -58,8 +58,10 @@ def draw_sidebar(rows: list[dict]) -> None:
 
 
 def draw_citations(citations: list[dict]) -> None:
-    for citation in citations:
-        label = f"{citation['title']} · 第{citation['page']}页"
+    kind_labels = {"table": "表格", "figure": "图注"}
+    for index, citation in enumerate(citations, start=1):
+        prefix = kind_labels.get(citation.get("kind") or "", "")
+        label = f"[{index}] {prefix + ' · ' if prefix else ''}{citation['title']} · 第{citation['page']}页"
         with st.expander(label):
             if citation.get("gloss"):
                 st.markdown(citation["gloss"])
@@ -100,8 +102,11 @@ def ask(question: str, previous: str | None) -> None:
 
 
 def main() -> None:
-    st.title("双胞文献问答")
-    st.caption("只根据 pdf 文件夹里的论文回答。点开一条依据，可以看到那一页。")
+    st.title("单细胞双胞检测文献智能助手")
+    st.caption(
+        "根据 pdf 文件夹里的论文作答，并给出段落与页码依据。"
+        "不在表达矩阵上运行双胞识别算法。"
+    )
     if "messages" not in st.session_state:
         st.session_state.messages = []
 
@@ -109,7 +114,10 @@ def main() -> None:
     draw_sidebar(rows)
 
     if not st.session_state.messages:
-        st.info("提问时会先对齐 pdf 文件夹，再给出中文结论和原文段落。")
+        st.info(
+            "提问时会先对齐 pdf 文件夹，再用本地检索与模型写出中文结论；"
+            "依据来自论文原文，不是对你自己的测序数据做判定。"
+        )
 
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
@@ -117,7 +125,7 @@ def main() -> None:
             if message["role"] == "assistant":
                 draw_citations(message.get("citations") or [])
 
-    question = st.chat_input("问双胞、双胞率，或单胞和双胞怎么判定")
+    question = st.chat_input("问文献里对双胞、双胞率或检测方法的表述")
     if not question:
         return
     question = question.strip()

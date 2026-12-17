@@ -11,8 +11,11 @@ from doublet_rag.answer import parse_answer
 from doublet_rag.ask import answer_question
 from doublet_rag.corpus import (
     clean_block,
+    fuse_hits,
     is_reference_heading,
+    keep_text,
     paragraphs_from_document,
+    title_from_page_data,
     retrieve,
     retrieval_query,
     select_hits,
@@ -70,9 +73,56 @@ class ParseTests(unittest.TestCase):
         self.assertNotIn("weak", [hit["text"] for hit in chosen])
 
     def test_parse_answer_keeps_glosses_with_passages(self):
-        conclusion, glosses = parse_answer("结论：双胞率随细胞数上升。\n释义：\n1. 第一段。\n2. 第二段。", 2)
-        self.assertEqual(conclusion, "双胞率随细胞数上升。")
+        conclusion, glosses = parse_answer("结论：双胞率随细胞数上升。[1]\n释义：\n1. 第一段。\n2. 第二段。", 2)
+        self.assertEqual(conclusion, "双胞率随细胞数上升。[1]")
         self.assertEqual(glosses, ["第一段。", "第二段。"])
+
+    def test_unknown_passage_number_is_removed(self):
+        conclusion, _glosses = parse_answer("结论：上升。[1] 下降。[9]\n释义：\n1. 一段。", 1)
+        self.assertIn("[1]", conclusion)
+        self.assertNotIn("[9]", conclusion)
+
+    def test_title_joins_front_page_lines(self):
+        page = {
+            "blocks": [
+                {"lines": [{"spans": [{"text": "Article"}]}]},
+                {"lines": [{"spans": [{"text": "Benchmarking Computational Doublet-Detection"}]}]},
+                {"lines": [{"spans": [{"text": "Methods for Single-Cell RNA Sequencing Data"}]}]},
+                {"lines": [{"spans": [{"text": "Highlights"}]}]},
+            ]
+        }
+        self.assertEqual(
+            title_from_page_data(page),
+            "Benchmarking Computational Doublet-Detection Methods for Single-Cell RNA Sequencing Data",
+        )
+
+    def test_short_sentence_and_captions_are_kept(self):
+        self.assertTrue(keep_text("Doublet rate rises with cell loading."))
+        self.assertFalse(keep_text("Methods"))
+        self.assertTrue(keep_text("Figure 1. Doublet rate by caller."))
+        self.assertTrue(keep_text("Table 1. Benchmark datasets and rates."))
+
+    def test_keyword_hit_survives_a_weak_vector_score(self):
+        lexical = [
+            {
+                "filename": "a.pdf",
+                "page": 1,
+                "text": "Scrublet",
+                "score": 0.0,
+                "from_bm25": True,
+            }
+        ]
+        dense = [
+            {
+                "filename": "b.pdf",
+                "page": 1,
+                "text": "other",
+                "score": 0.2,
+                "from_bm25": False,
+            }
+        ]
+        chosen = select_hits(fuse_hits(dense, lexical))
+        self.assertEqual([hit["text"] for hit in chosen], ["Scrublet"])
 
     def test_retrieval_query_uses_the_previous_question_only(self):
         self.assertEqual(retrieval_query("双胞率呢", "那篇的阈值"), "双胞率呢\n那篇的阈值")
@@ -163,6 +213,21 @@ class SyncTests(unittest.TestCase):
         self.assertIn("doublet callers", blob)
         self.assertNotIn("Smith A", blob)
         self.assertEqual(paragraphs[0]["page"], 1)
+
+    def test_table_caption_is_its_own_citation(self):
+        _title, reason, paragraphs = paragraphs_from_document(
+            [
+                {
+                    "type": "text",
+                    "text": "Table 1. Doublet rates across eight callers.",
+                    "page_idx": 2,
+                }
+            ],
+            "paper",
+        )
+        self.assertEqual(reason, "")
+        self.assertEqual(paragraphs[0]["kind"], "table")
+        self.assertEqual(paragraphs[0]["page"], 3)
 
 
 class AskTests(unittest.TestCase):

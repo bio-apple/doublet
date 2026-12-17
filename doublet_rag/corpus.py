@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,14 +13,18 @@ PDF_DIR = ROOT / "pdf"
 DATA_DIR = ROOT / "data"
 
 MIN_CHARS = 80
+MIN_SENTENCE = 20
 MIN_SIMILARITY = 0.40
 MAX_HITS = 6
 MAX_PER_PAPER = 2
-PARSER_ID = "mineru-pdftext-txt"
+PARSER_ID = "mineru-pdftext-hybrid-v1"
 REF_HEADING = re.compile(
-    r"^(references|bibliography|literature cited)\b",
+    r"^(references|bibliography|literature cited|参考文献)\b",
     re.IGNORECASE,
 )
+FIGURE_CAPTION = re.compile(r"^(figure|fig\.|图)\s*\d", re.IGNORECASE)
+TABLE_CAPTION = re.compile(r"^(table|表)\s*\d", re.IGNORECASE)
+SENTENCE_END = re.compile(r"[.?!。！？]$")
 SKIP_BLOCK_TYPES = {"header", "footer", "page_number", "aside_text"}
 REFERENCE_TYPES = {"ref_text", "reference"}
 
@@ -48,6 +53,7 @@ def clean_block(text: str) -> str:
         .replace("ﬃ", "ffi")
         .replace("ﬄ", "ffl")
     )
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
     merged: list[str] = []
     for line in text.splitlines():
         line = line.strip()
@@ -62,6 +68,23 @@ def clean_block(text: str) -> str:
 
 def is_reference_heading(text: str) -> bool:
     return bool(REF_HEADING.match(text.strip()))
+
+
+def text_kind(text: str) -> str:
+    if TABLE_CAPTION.match(text):
+        return "table"
+    if FIGURE_CAPTION.match(text):
+        return "figure"
+    return "paragraph"
+
+
+def keep_text(text: str) -> bool:
+    """Keep a whole paragraph, a complete short sentence, or a table/figure caption."""
+    if len(text) >= MIN_CHARS:
+        return True
+    if len(text) < MIN_SENTENCE:
+        return False
+    return bool(SENTENCE_END.search(text) or text_kind(text) != "paragraph")
 
 
 def _span_text(content) -> str:
@@ -92,26 +115,85 @@ def _block_text(block: dict) -> str:
     return clean_block(" ".join(parts))
 
 
+_TITLE_KICKERS = {
+    "abstract",
+    "article",
+    "article info",
+    "author",
+    "authors",
+    "correspondence",
+    "graphical abstract",
+    "highlights",
+    "in brief",
+    "introduction",
+    "keywords",
+    "method",
+    "open access",
+    "summary",
+    "technology",
+}
+
+
+def _is_title_kicker(text: str) -> bool:
+    return text.strip().lower().rstrip(":") in _TITLE_KICKERS
+
+
+def _skip_front_matter(text: str) -> bool:
+    lowered = text.lower()
+    if _is_title_kicker(text):
+        return True
+    if any(mark in text for mark in ("©", "http://", "https://", "doi.org")):
+        return True
+    if "licensed under" in lowered or "creativecommons" in lowered:
+        return True
+    if re.search(r"\bet al\.", text):
+        return True
+    return False
+
+
+def _looks_like_authors(text: str) -> bool:
+    if "@" in text:
+        return True
+    if text.count(",") >= 2 and re.search(r"[A-Z][a-z]+\s+[A-Z]", text):
+        return True
+    return False
+
+
 def title_from_page_data(page_data: dict) -> str | None:
-    lines: list[tuple[float, str]] = []
+    spans: list[tuple[float, str]] = []
+    blocks: list[str] = []
     for block in page_data.get("blocks") or []:
+        pieces: list[str] = []
         for line in block.get("lines") or []:
             for span in line.get("spans") or []:
                 text = clean_block(span.get("text") or "")
                 if not text:
                     continue
                 font = span.get("font") or {}
-                size = float(font.get("size") or 0)
-                lines.append((size, text))
-    candidates = [(size, text) for size, text in lines if len(text) >= 18 and size >= 12]
-    if not candidates:
-        return None
-    top = max(size for size, _ in candidates)
-    parts: list[str] = []
-    for size, text in candidates:
-        if size >= top - 0.8:
-            parts.append(text)
-        elif parts:
+                spans.append((float(font.get("size") or 0), text))
+                pieces.append(text)
+        block_text = clean_block(" ".join(pieces))
+        if block_text:
+            blocks.append(block_text)
+    sized = [(size, text) for size, text in spans if len(text) >= 18 and size >= 12]
+    if sized:
+        top = max(size for size, _ in sized)
+        parts = [text for size, text in sized if size >= top - 0.8]
+        title = re.sub(r"\s+", " ", " ".join(parts)).strip(" |•-")
+        if len(title) >= 12:
+            return title[:240]
+    parts = []
+    for text in blocks:
+        if _skip_front_matter(text):
+            if parts:
+                break
+            continue
+        if parts and (_looks_like_authors(text) or (len(text) > 140 and text.endswith("."))):
+            break
+        if not parts and len(text) < 12:
+            continue
+        parts.append(text)
+        if len(parts) >= 6:
             break
     title = re.sub(r"\s+", " ", " ".join(parts)).strip(" |•-")
     if len(title) < 12:
@@ -142,9 +224,9 @@ def paragraphs_from_document(items: list, fallback_title: str) -> tuple[str, str
         if in_refs or subtype in REFERENCE_TYPES or kind in REFERENCE_TYPES or is_reference_heading(text):
             in_refs = True
             continue
-        if len(text) < MIN_CHARS:
+        if not keep_text(text):
             continue
-        paragraphs.append({"page": page_no, "text": text})
+        paragraphs.append({"page": page_no, "text": text, "kind": text_kind(text)})
     title = title or fallback_title
     if paragraphs:
         return title, "", paragraphs
@@ -187,9 +269,11 @@ def extract_paper(path: Path) -> tuple[str, str, list[dict]]:
                 if is_reference_heading(text):
                     in_refs = True
                     break
-                if len(text) < MIN_CHARS:
+                if not keep_text(text):
                     continue
-                paragraphs.append({"page": page_no, "text": text})
+                paragraphs.append(
+                    {"page": page_no, "text": text, "kind": text_kind(text)}
+                )
         if paragraphs:
             return title, "", paragraphs
         if raw_chars < 40:
@@ -281,6 +365,7 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
         if name not in names:
             on_progress(f"正在移除：{name}")
             _drop_file(collection, name)
+            _drop_lexical(data_dir, name)
             del files[name]
             save_manifest(data_dir, manifest)
             changed = True
@@ -303,12 +388,13 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
         changed = True
         title, reason, paragraphs = extract_paper(path)
         _drop_file(collection, name)
+        _drop_lexical(data_dir, name)
         if reason or not paragraphs:
             files[name] = {
                 "filename": name,
                 "title": title,
                 "status": "excluded",
-                "reason": reason or "没有足够长的段落，未纳入",
+                "reason": reason or "没有可引用的段落，未纳入",
                 "chunks": 0,
                 "sha256": digest,
                 "parser": PARSER_ID,
@@ -326,9 +412,11 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
                 "title": title,
                 "page": item["page"],
                 "sha256": digest,
+                "kind": item.get("kind") or "paragraph",
             }
             for item in paragraphs
         ]
+        _replace_lexical(data_dir, name, paragraphs, title)
         documents = [item["text"] for item in paragraphs]
         for start in range(0, len(ids), 128):
             end = start + 128
@@ -354,6 +442,132 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
     return sidebar_rows(pdf_dir, manifest)
 
 
+def _lexical_path(data_dir: Path) -> Path:
+    return Path(data_dir) / "lexical.sqlite"
+
+
+def _lexical(data_dir: Path) -> sqlite3.Connection:
+    path = _lexical_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    connection.execute(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
+            body,
+            filename UNINDEXED,
+            title UNINDEXED,
+            page UNINDEXED,
+            kind UNINDEXED
+        )
+        """
+    )
+    return connection
+
+
+def _drop_lexical(data_dir: Path, filename: str) -> None:
+    if not _lexical_path(data_dir).exists():
+        return
+    connection = _lexical(data_dir)
+    try:
+        connection.execute("DELETE FROM passages WHERE filename = ?", (filename,))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _replace_lexical(data_dir: Path, filename: str, paragraphs: list[dict], title: str) -> None:
+    connection = _lexical(data_dir)
+    try:
+        connection.execute("DELETE FROM passages WHERE filename = ?", (filename,))
+        connection.executemany(
+            "INSERT INTO passages(body, filename, title, page, kind) VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    item["text"],
+                    filename,
+                    title,
+                    str(item["page"]),
+                    item.get("kind") or "paragraph",
+                )
+                for item in paragraphs
+            ],
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _fts_query(text: str) -> str:
+    tokens = re.findall(r"[A-Za-z][A-Za-z0-9_+-]{1,}|[\u4e00-\u9fff]{2,}", text)
+    quoted = []
+    seen = set()
+    for token in tokens:
+        key = token.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        quoted.append('"' + token.replace('"', "") + '"')
+        if len(quoted) >= 32:
+            break
+    return " OR ".join(quoted)
+
+
+def _lexical_hits(query: str, data_dir: Path, limit: int = 24) -> list[dict]:
+    match = _fts_query(query)
+    if not match or not _lexical_path(data_dir).exists():
+        return []
+    connection = _lexical(data_dir)
+    try:
+        rows = connection.execute(
+            """
+            SELECT body, filename, title, page, kind
+            FROM passages
+            WHERE passages MATCH ?
+            ORDER BY bm25(passages)
+            LIMIT ?
+            """,
+            (match, limit),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return []
+    finally:
+        connection.close()
+    hits = []
+    for body, filename, title, page, kind in rows:
+        hits.append(
+            {
+                "text": body,
+                "title": title,
+                "page": int(page),
+                "filename": filename,
+                "kind": kind or "paragraph",
+                "score": 0.0,
+                "from_bm25": True,
+            }
+        )
+    return hits
+
+
+def fuse_hits(dense_hits: list[dict], lexical_hits: list[dict]) -> list[dict]:
+    """Merge the two ranked lists. A keyword hit stays even when its vector score is low."""
+    merged: dict[tuple, dict] = {}
+    for source, hits in (("dense", dense_hits), ("bm25", lexical_hits)):
+        for rank, hit in enumerate(hits):
+            key = (hit["filename"], hit["page"], hit["text"])
+            slot = merged.get(key)
+            if slot is None:
+                slot = dict(hit)
+                slot["fused"] = 0.0
+                slot["from_bm25"] = False
+                merged[key] = slot
+            slot["fused"] += 1.0 / (60 + rank)
+            if source == "bm25":
+                slot["from_bm25"] = True
+            elif "score" in hit:
+                slot["score"] = hit["score"]
+    return sorted(merged.values(), key=lambda item: item["fused"], reverse=True)
+
+
 def select_hits(
     hits: list[dict],
     min_similarity: float = MIN_SIMILARITY,
@@ -362,8 +576,12 @@ def select_hits(
 ) -> list[dict]:
     chosen: list[dict] = []
     per_paper: dict[str, int] = {}
-    for hit in sorted(hits, key=lambda item: item["score"], reverse=True):
-        if hit["score"] < min_similarity:
+
+    def rank_of(hit: dict) -> float:
+        return hit.get("fused", hit["score"])
+
+    for hit in sorted(hits, key=rank_of, reverse=True):
+        if hit["score"] < min_similarity and not hit.get("from_bm25"):
             continue
         filename = hit["filename"]
         if per_paper.get(filename, 0) >= max_per_paper:
@@ -376,32 +594,35 @@ def select_hits(
 
 
 def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
+    if not query.strip():
+        return []
     collection = _collection(data_dir)
     total = collection.count()
-    if total == 0 or not query.strip():
-        return []
-    vector = embed([query])[0]
-    found = collection.query(
-        query_embeddings=[vector],
-        n_results=min(24, total),
-        include=["documents", "metadatas", "distances"],
-    )
-    hits = []
-    for text, meta, distance in zip(
-        found["documents"][0],
-        found["metadatas"][0],
-        found["distances"][0],
-    ):
-        hits.append(
-            {
-                "text": text,
-                "title": meta["title"],
-                "page": int(meta["page"]),
-                "filename": meta["filename"],
-                "score": 1.0 - float(distance),
-            }
+    dense_hits = []
+    if total:
+        vector = embed([query])[0]
+        found = collection.query(
+            query_embeddings=[vector],
+            n_results=min(24, total),
+            include=["documents", "metadatas", "distances"],
         )
-    return select_hits(hits)
+        for text, meta, distance in zip(
+            found["documents"][0],
+            found["metadatas"][0],
+            found["distances"][0],
+        ):
+            dense_hits.append(
+                {
+                    "text": text,
+                    "title": meta["title"],
+                    "page": int(meta["page"]),
+                    "filename": meta["filename"],
+                    "kind": meta.get("kind") or "paragraph",
+                    "score": 1.0 - float(distance),
+                    "from_bm25": False,
+                }
+            )
+    return select_hits(fuse_hits(dense_hits, _lexical_hits(query, data_dir)))
 
 
 def retrieval_query(previous: str | None, current: str) -> str:

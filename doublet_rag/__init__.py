@@ -1,1 +1,1 @@
-"""Local literature answers over the pdf folder."""
+"""Literature-grounded Q&A over the pdf/ corpus for single-cell doublet detection."""
