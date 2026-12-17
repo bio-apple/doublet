@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 
-import fitz
 import streamlit as st
 
 from doublet_rag.answer import generate_answer
@@ -19,12 +19,18 @@ def page_png(filename: str, page: int) -> bytes:
     path = (PDF_DIR / filename).resolve()
     if path.parent != PDF_DIR.resolve() or not path.is_file():
         raise FileNotFoundError(filename)
-    doc = fitz.open(path)
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(path)
     try:
-        pixmap = doc[page - 1].get_pixmap(matrix=fitz.Matrix(1.7, 1.7), alpha=False)
-        return pixmap.tobytes("png")
+        pdf_page = document[page - 1]
+        bitmap = pdf_page.render(scale=1.7)
+        image = bitmap.to_pil()
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
     finally:
-        doc.close()
+        document.close()
 
 
 def last_user_question(messages: list[dict]) -> str | None:

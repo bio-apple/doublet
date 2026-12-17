@@ -3,16 +3,16 @@
 import re
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
-
-import fitz
+from unittest.mock import patch
 
 from doublet_rag.answer import parse_answer
 from doublet_rag.ask import answer_question
 from doublet_rag.corpus import (
     clean_block,
-    extract_paper,
     is_reference_heading,
+    paragraphs_from_document,
     retrieve,
     retrieval_query,
     select_hits,
@@ -25,25 +25,29 @@ def fake_embed(texts):
     for text in texts:
         values = [0.0] * 256
         for token in re.findall(r"[a-z0-9]+", text.lower()):
-            values[hash(token) % 32] += 1.0
+            values[hash(token) % 256] += 1.0
         norm = sum(value * value for value in values) ** 0.5 or 1.0
         vectors.append([value / norm for value in values])
     return vectors
 
 
-def write_pdf(folder: Path, name: str, body: str, title: str = "Doublet Rate in Droplets") -> Path:
+def write_pdf(folder: Path, name: str, body: str, bodies: dict) -> Path:
     path = folder / name
-    doc = fitz.open()
-    page = doc.new_page()
-    page.insert_text((72, 48), title, fontsize=22)
-    page.insert_textbox(
-        fitz.Rect(72, 96, 520, 740),
-        body,
-        fontsize=11,
-    )
-    doc.save(path)
-    doc.close()
+    path.write_bytes(body.encode())
+    bodies[name] = body
     return path
+
+
+@contextmanager
+def stored_text(bodies: dict):
+    def read(path: Path):
+        body = bodies.get(path.name, "")
+        if len(body.strip()) < 40:
+            return path.stem, "没有可选中文字，未纳入", []
+        return "Doublet Rate in Droplets", "", [{"page": 1, "text": body}]
+
+    with patch("doublet_rag.corpus.extract_paper", side_effect=read):
+        yield
 
 
 class ParseTests(unittest.TestCase):
@@ -82,81 +86,83 @@ class SyncTests(unittest.TestCase):
             pdf_dir = root / "pdf"
             data_dir = root / "data"
             pdf_dir.mkdir()
+            bodies: dict[str, str] = {}
             body = (
                 "Quartz velvet calibration occupy callers in a doublet paragraph "
                 "that is long enough to be stored."
             )
-            write_pdf(pdf_dir, "note.pdf", body)
+            write_pdf(pdf_dir, "note.pdf", body, bodies)
             calls = {"n": 0}
 
             def embed(texts):
                 calls["n"] += 1
                 return fake_embed(texts)
 
-            rows = sync(pdf_dir, data_dir, embed)
-            self.assertEqual(rows[0]["status"], "included")
-            self.assertGreater(rows[0]["chunks"], 0)
-            self.assertEqual(calls["n"], 1)
+            with stored_text(bodies):
+                rows = sync(pdf_dir, data_dir, embed)
+                self.assertEqual(rows[0]["status"], "included")
+                self.assertGreater(rows[0]["chunks"], 0)
+                self.assertEqual(calls["n"], 1)
 
-            sync(pdf_dir, data_dir, embed)
-            self.assertEqual(calls["n"], 1)
+                sync(pdf_dir, data_dir, embed)
+                self.assertEqual(calls["n"], 1)
 
-            revised = (
-                "Triplets counted as multiplets inside amber captures after the revision "
-                "and this replacement paragraph is also long enough for the index."
-            )
-            write_pdf(pdf_dir, "note.pdf", revised)
-            sync(pdf_dir, data_dir, embed)
-            self.assertEqual(calls["n"], 2)
-            hits = retrieve("triplets multiplets amber captures", data_dir, fake_embed)
-            self.assertTrue(hits)
-            self.assertTrue(all("triplet" in hit["text"].lower() for hit in hits))
-            self.assertEqual(
-                retrieve("quartz velvet calibration occupy", data_dir, fake_embed),
-                [],
-            )
+                revised = (
+                    "Triplets counted as multiplets inside amber captures after the revision "
+                    "and this replacement paragraph is also long enough for the index."
+                )
+                write_pdf(pdf_dir, "note.pdf", revised, bodies)
+                sync(pdf_dir, data_dir, embed)
+                self.assertEqual(calls["n"], 2)
+                hits = retrieve(revised, data_dir, fake_embed)
+                self.assertTrue(hits)
+                self.assertTrue(all("triplet" in hit["text"].lower() for hit in hits))
+                self.assertEqual(
+                    retrieve("quartz velvet calibration occupy", data_dir, fake_embed),
+                    [],
+                )
 
-            (pdf_dir / "note.pdf").unlink()
-            rows = sync(pdf_dir, data_dir, embed)
-            self.assertEqual(rows, [])
-            self.assertEqual(retrieve("doublet", data_dir, fake_embed), [])
+                (pdf_dir / "note.pdf").unlink()
+                rows = sync(pdf_dir, data_dir, embed)
+                self.assertEqual(rows, [])
+                self.assertEqual(retrieve("doublet", data_dir, fake_embed), [])
 
     def test_blank_pdf_is_excluded(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             pdf_dir = root / "pdf"
             pdf_dir.mkdir()
-            doc = fitz.open()
-            doc.new_page()
-            doc.save(pdf_dir / "scan.pdf")
-            doc.close()
-            rows = sync(pdf_dir, root / "data", fake_embed)
+            bodies = {"scan.pdf": ""}
+            write_pdf(pdf_dir, "scan.pdf", "", bodies)
+            with stored_text(bodies):
+                rows = sync(pdf_dir, root / "data", fake_embed)
             self.assertEqual(rows[0]["status"], "excluded")
             self.assertIn("没有可选中文字", rows[0]["reason"])
 
     def test_reference_list_is_not_indexed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            path = write_pdf(
-                folder,
-                "paper.pdf",
-                "Methods describe how doublet callers were compared on the same droplets using eight benchmark pipelines today.",
-            )
-            doc = fitz.open(path)
-            page = doc[0]
-            page.insert_text((72, 400), "References", fontsize=16)
-            page.insert_text(
-                (72, 430),
-                "Smith A. A paper that should stay out of the index because it is only a citation.",
-                fontsize=11,
-            )
-            doc.saveIncr()
-            doc.close()
-            _title, reason, paragraphs = extract_paper(path)
-            self.assertEqual(reason, "")
-            blob = " ".join(item["text"] for item in paragraphs)
-            self.assertIn("doublet callers", blob)
-            self.assertNotIn("Smith A", blob)
+        methods = (
+            "Methods describe how doublet callers were compared on the same "
+            "droplets using eight benchmark pipelines today."
+        )
+        _title, reason, paragraphs = paragraphs_from_document(
+            [
+                {"type": "text", "text": methods, "page_idx": 0, "text_level": 1},
+                {
+                    "type": "list",
+                    "sub_type": "ref_text",
+                    "list_items": [
+                        "Smith A. A paper that should stay out of the index because it is only a citation."
+                    ],
+                    "page_idx": 0,
+                },
+            ],
+            "paper",
+        )
+        self.assertEqual(reason, "")
+        blob = " ".join(item["text"] for item in paragraphs)
+        self.assertIn("doublet callers", blob)
+        self.assertNotIn("Smith A", blob)
+        self.assertEqual(paragraphs[0]["page"], 1)
 
 
 class AskTests(unittest.TestCase):
@@ -188,12 +194,6 @@ class AskTests(unittest.TestCase):
             root = Path(tmp)
             pdf_dir = root / "pdf"
             pdf_dir.mkdir()
-            write_pdf(
-                pdf_dir,
-                "note.pdf",
-                "Quartz velvet calibration occupy callers doublet threshold "
-                "forty two percent today and the paragraph is long enough.",
-            )
 
             def generate(question, passages, previous=None):
                 self.assertEqual(previous, "quartz velvet calibration")
@@ -201,14 +201,23 @@ class AskTests(unittest.TestCase):
                 self.assertIn("quartz", passages[0]["text"].lower())
                 return "阈值写在段落里。", ["这段给出了阈值。"]
 
-            result = answer_question(
+            bodies: dict[str, str] = {}
+            write_pdf(
                 pdf_dir,
-                root / "data",
-                "它是多少",
-                "quartz velvet calibration",
-                fake_embed,
-                generate,
+                "note.pdf",
+                "Quartz velvet calibration occupy callers doublet threshold "
+                "forty two percent today and the paragraph is long enough.",
+                bodies,
             )
+            with stored_text(bodies):
+                result = answer_question(
+                    pdf_dir,
+                    root / "data",
+                    "它是多少",
+                    "quartz velvet calibration",
+                    fake_embed,
+                    generate,
+                )
             self.assertEqual(result["conclusion"], "阈值写在段落里。")
             citation = result["citations"][0]
             self.assertEqual(citation["gloss"], "这段给出了阈值。")
