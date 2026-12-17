@@ -70,7 +70,7 @@ def draw_citations(citations: list[dict]) -> None:
                 st.image(
                     page_png(citation["filename"], citation["page"]),
                     caption=f"第 {citation['page']} 页",
-                    use_container_width=True,
+                    width="stretch",
                 )
             except Exception as exc:
                 st.caption(f"这一页暂时打不开：{exc}")
