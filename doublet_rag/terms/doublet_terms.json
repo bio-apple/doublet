@@ -1,0 +1,8 @@
+[
+  {"canonical": "doublet", "english_aliases": ["doublets"], "chinese_aliases": ["双胞"], "category": "doublet_type", "related_terms": ["multiplet", "singlet"]},
+  {"canonical": "multiplet", "english_aliases": ["multiplets"], "chinese_aliases": ["多胞"], "category": "doublet_type", "related_terms": ["doublet"]},
+  {"canonical": "homotypic doublet", "english_aliases": ["homotypic doublets"], "chinese_aliases": ["同型双胞"], "category": "doublet_type", "related_terms": ["heterotypic doublet"]},
+  {"canonical": "heterotypic doublet", "english_aliases": ["heterotypic doublets"], "chinese_aliases": ["异型双胞"], "category": "doublet_type", "related_terms": ["homotypic doublet"]},
+  {"canonical": "singlet", "english_aliases": ["singlets"], "chinese_aliases": ["单胞"], "category": "doublet_type", "related_terms": ["doublet"]},
+  {"canonical": "doublet rate", "english_aliases": ["doublet rates"], "chinese_aliases": ["双胞率"], "category": "detection", "related_terms": ["doublet"]}
+]

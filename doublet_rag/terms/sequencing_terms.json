@@ -1,0 +1,10 @@
+[
+  {"canonical": "scRNA-seq", "english_aliases": ["single-cell RNA sequencing"], "chinese_aliases": ["单细胞RNA测序"], "category": "sequencing", "related_terms": []},
+  {"canonical": "UMI", "english_aliases": [], "chinese_aliases": [], "category": "sequencing", "related_terms": []},
+  {"canonical": "10x Genomics", "english_aliases": ["10x"], "chinese_aliases": [], "category": "sequencing", "related_terms": []},
+  {"canonical": "droplet-based sequencing", "english_aliases": [], "chinese_aliases": ["液滴测序"], "category": "sequencing", "related_terms": []},
+  {"canonical": "ambient RNA", "english_aliases": [], "chinese_aliases": ["环境RNA"], "category": "sequencing", "related_terms": []},
+  {"canonical": "cell hashing", "english_aliases": [], "chinese_aliases": ["细胞哈希"], "category": "experiment", "related_terms": []},
+  {"canonical": "genetic demultiplexing", "english_aliases": [], "chinese_aliases": ["遗传解复用"], "category": "experiment", "related_terms": []},
+  {"canonical": "donor assignment", "english_aliases": ["demultiplexing"], "chinese_aliases": ["供体分配"], "category": "experiment", "related_terms": []}
+]

@@ -1,0 +1,14 @@
+{
+  "note": "类别名额是目标，不是已复核的题目。这里不填写编造的标准答案或证据编号。",
+  "categories": {
+    "chinese_basic_concepts": 20,
+    "chinese_algorithm_principles": 25,
+    "cross_lingual_retrieval": 30,
+    "benchmark_tables": 20,
+    "multi_paper_comparison": 20,
+    "conflicting_literature": 15,
+    "insufficient_evidence": 10,
+    "english_questions": 10
+  },
+  "questions": []
+}

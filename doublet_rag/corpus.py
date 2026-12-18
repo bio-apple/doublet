@@ -12,6 +12,13 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from doublet_rag.chunking import (
+    attach_context,
+    drop_context,
+    drop_other_context,
+    parent_rows,
+    save_context,
+)
 from doublet_rag.embed import EMBEDDING_DIM, EMBEDDING_MODEL
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -561,9 +568,11 @@ def _ids_for_file(collection, filename: str) -> list[str]:
     return list(found.get("ids") or [])
 
 
-def _drop_file(collection, filename: str) -> None:
+def _drop_file(collection, filename: str, data_dir: Path | None = None) -> None:
     if _count_file(collection, filename):
         collection.delete(where={"filename": filename})
+    if data_dir is not None:
+        drop_context(data_dir, filename)
 
 
 def _delete_ids(collection, ids: list[str]) -> None:
@@ -606,6 +615,11 @@ def _index_file(
         if item.get("section"):
             meta["section"] = item["section"]
         metadatas.append(meta)
+    context_rows = parent_rows(name, generation, new_ids, paragraphs)
+    for meta, row in zip(metadatas, context_rows):
+        meta["parent_id"] = row["parent_id"]
+        meta["chunk_type"] = row["chunk_type"]
+    save_context(data_dir, context_rows)
     documents = [item["text"] for item in paragraphs]
     try:
         for start in range(0, len(new_ids), 128):
@@ -664,7 +678,7 @@ def _sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
     for name in list(files):
         if name not in names:
             on_progress(f"正在移除：{name}")
-            _drop_file(collection, name)
+            _drop_file(collection, name, data_dir)
             _drop_lexical(data_dir, name)
             del files[name]
             save_manifest(data_dir, manifest)
@@ -691,7 +705,7 @@ def _sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
                 continue
             on_progress(f"与 {winner} 是同一份文件：{name}")
             changed = True
-            _drop_file(collection, name)
+            _drop_file(collection, name, data_dir)
             _drop_lexical(data_dir, name)
             files[name] = {
                 "filename": name,
@@ -727,7 +741,7 @@ def _sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
         changed = True
         title, reason, paragraphs = extract_paper(path)
         if reason or not paragraphs:
-            _drop_file(collection, name)
+            _drop_file(collection, name, data_dir)
             _drop_lexical(data_dir, name)
             files[name] = {
                 "filename": name,
@@ -906,6 +920,7 @@ def _drop_generation(data_dir: Path, filename: str, generation: str) -> None:
         connection.commit()
     finally:
         connection.close()
+    drop_context(data_dir, filename, generation)
 
 
 def _drop_other_generations(collection, data_dir: Path, filename: str, generation: str) -> None:
@@ -931,6 +946,7 @@ def _drop_other_generations(collection, data_dir: Path, filename: str, generatio
         connection.commit()
     finally:
         connection.close()
+    drop_other_context(data_dir, filename, generation)
 
 
 def _verify_generation(
@@ -1035,6 +1051,7 @@ def _lexical_hits(query: str, data_dir: Path, limit: int = 24) -> list[dict]:
                 "kind": kind or "paragraph",
                 "score": 0.0,
                 "from_bm25": True,
+                "generation": generation or "",
             }
         )
         if len(hits) >= limit:
@@ -1114,6 +1131,9 @@ def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
                 "kind": meta.get("kind") or "paragraph",
                 "score": 1.0 - float(distance),
                 "from_bm25": False,
+                "generation": meta.get("generation") or "",
+                "parent_id": meta.get("parent_id") or "",
+                "chunk_type": meta.get("chunk_type") or meta.get("kind") or "paragraph",
             }
             wanted = active.get(meta["filename"])
             if wanted and (meta.get("generation") or "") != wanted:
@@ -1127,14 +1147,17 @@ def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
         key = (hit["filename"], hit["page"], hit["text"])
         if key in keyed and keyed[key].get("section"):
             hit["section"] = keyed[key]["section"]
-    return select_hits(fuse_hits(dense_hits, lexical))
+    return attach_context(data_dir, select_hits(fuse_hits(dense_hits, lexical)))
 
 
 TERM_ENGLISH = (
     ("异型双胞", "heterotypic"),
     ("同型双胞", "homotypic"),
+    ("双胞检测", "doublet detection"),
     ("供体分配", "demultiplexing"),
     ("多胞", "multiplet"),
+    ("灵敏度", "sensitivity"),
+    ("假阳性", "false positive"),
     ("双胞", "doublet"),
 )
 

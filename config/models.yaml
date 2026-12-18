@@ -1,0 +1,7 @@
+# Local models. An empty reranker or translation model keeps that step off.
+embedding_model: BAAI/bge-m3
+generation_model: mlx-community/Qwen3-4B-Instruct-2507-4bit
+generation_backend: mlx
+reranker_model: ""
+reranker_enabled: false
+translation_model: ""

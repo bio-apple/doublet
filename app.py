@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from io import BytesIO
 from pathlib import Path
 
@@ -84,7 +85,16 @@ def draw_citations(citations: list[dict], message_index: int) -> None:
         if kind:
             bits.append(kind)
         prefix = " · ".join(bits)
-        label = f"[{index}] {prefix + ' · ' if prefix else ''}{citation['title']} · 第{citation['page']}页"
+        role_labels = {
+            "direct": "直接依据",
+            "supporting": "相关段落",
+            "conflicting": "不一致的结果",
+            "insufficient": "未写出所问数值",
+        }
+        role = role_labels.get(citation.get("evidence_role") or "", "")
+        label = f"[{index}] {role + ' · ' if role else ''}{prefix + ' · ' if prefix else ''}{citation['title']} · 第{citation['page']}页"
+        if citation.get("doi"):
+            label += f" · {citation['doi']}"
         with st.expander(label):
             if citation.get("gloss"):
                 st.markdown(citation["gloss"])
@@ -114,7 +124,7 @@ def draw_citations(citations: list[dict], message_index: int) -> None:
                         st.caption(f"这一页暂时打不开：{exc}")
 
 
-def ask(question: str, previous: str | None) -> None:
+def ask(question: str, previous: str | None, response_language: str | None = None) -> None:
     with st.status("正在更新文献索引…", expanded=True) as status:
         def on_progress(message: str) -> None:
             status.write(message)
@@ -132,9 +142,11 @@ def ask(question: str, previous: str | None) -> None:
                 embed_texts,
                 generate_answer,
                 on_progress,
+                response_language,
             )
         except Exception as exc:
             detail = failure_line(exc)
+            logging.getLogger("doublet").warning("question failed: %s", detail)
             status.update(label="这次没有写成", state="error", expanded=True)
             status.write(detail)
             st.session_state.messages.append(
@@ -153,6 +165,8 @@ def ask(question: str, previous: str | None) -> None:
             "role": "assistant",
             "content": result["conclusion"],
             "citations": result["citations"],
+            "diagnostics": result.get("diagnostics") or {},
+            "evidence": result.get("evidence") or {},
         }
     )
 
@@ -168,6 +182,8 @@ def main() -> None:
 
     rows = sidebar_rows(PDF_DIR, load_manifest(DATA_DIR))
     draw_sidebar(rows)
+    language_label = st.sidebar.selectbox("回答语言", ["自动", "中文", "英文"])
+    response_language = {"自动": None, "中文": "zh", "英文": "en"}[language_label]
 
     if not st.session_state.messages:
         st.info(
@@ -181,6 +197,14 @@ def main() -> None:
             if message.get("detail"):
                 st.caption(message["detail"])
             if message["role"] == "assistant":
+                diagnostics = message.get("diagnostics") or {}
+                if diagnostics:
+                    with st.expander("检索过程"):
+                        st.write("改写后的问句：", diagnostics.get("rewritten_query") or "")
+                        st.write("英文检索词：", " ".join(diagnostics.get("domain_terms") or []))
+                        evidence = message.get("evidence") or {}
+                        if evidence:
+                            st.write("证据检查：", evidence.get("status"), evidence.get("reason"))
                 draw_citations(message.get("citations") or [], message_index)
 
     question = st.chat_input("问文献里对双胞、双胞率或检测方法的表述")
@@ -189,7 +213,7 @@ def main() -> None:
     question = question.strip()
     previous = last_user_question(st.session_state.messages)
     st.session_state.messages.append({"role": "user", "content": question})
-    ask(question, previous)
+    ask(question, previous, response_language)
     st.rerun()
 
 

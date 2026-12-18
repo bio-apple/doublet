@@ -1,0 +1,12 @@
+[
+  {"canonical": "precision", "english_aliases": [], "chinese_aliases": ["精确率"], "category": "metric", "related_terms": []},
+  {"canonical": "recall", "english_aliases": [], "chinese_aliases": ["召回率"], "category": "metric", "related_terms": ["sensitivity"]},
+  {"canonical": "sensitivity", "english_aliases": [], "chinese_aliases": ["灵敏度"], "category": "metric", "related_terms": ["recall"]},
+  {"canonical": "specificity", "english_aliases": [], "chinese_aliases": ["特异度"], "category": "metric", "related_terms": []},
+  {"canonical": "F1 score", "english_aliases": ["F1"], "chinese_aliases": [], "category": "metric", "related_terms": []},
+  {"canonical": "AUPRC", "english_aliases": [], "chinese_aliases": [], "category": "metric", "related_terms": []},
+  {"canonical": "AUROC", "english_aliases": ["AUC"], "chinese_aliases": [], "category": "metric", "related_terms": []},
+  {"canonical": "false positive rate", "english_aliases": ["false positive"], "chinese_aliases": ["假阳性"], "category": "metric", "related_terms": []},
+  {"canonical": "false negative rate", "english_aliases": ["false negative"], "chinese_aliases": ["假阴性"], "category": "metric", "related_terms": []},
+  {"canonical": "FDR", "english_aliases": [], "chinese_aliases": [], "category": "metric", "related_terms": []}
+]

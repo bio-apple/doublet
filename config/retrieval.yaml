@@ -1,0 +1,8 @@
+# Defaults match the index already in use. Raise them only after a real benchmark.
+dense_k: 24
+sparse_k: 24
+rrf_k: 60
+max_hits: 6
+max_per_paper: 2
+min_similarity: 0.40
+branch_weight: 1.0

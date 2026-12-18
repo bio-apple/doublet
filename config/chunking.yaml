@@ -1,0 +1,3 @@
+parent_chars: 4000
+max_chunk_chars: 1200
+max_table_chars: 2000

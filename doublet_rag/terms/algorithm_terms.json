@@ -1,0 +1,9 @@
+[
+  {"canonical": "doublet detection", "english_aliases": ["doublet identification"], "chinese_aliases": ["双胞检测"], "category": "detection", "related_terms": ["doublet"]},
+  {"canonical": "artificial doublet", "english_aliases": ["synthetic doublet"], "chinese_aliases": ["人工双胞"], "category": "detection", "related_terms": ["doublet"]},
+  {"canonical": "Scrublet", "english_aliases": [], "chinese_aliases": [], "category": "algorithm", "related_terms": []},
+  {"canonical": "DoubletFinder", "english_aliases": [], "chinese_aliases": [], "category": "algorithm", "related_terms": []},
+  {"canonical": "scDblFinder", "english_aliases": [], "chinese_aliases": [], "category": "algorithm", "related_terms": []},
+  {"canonical": "Solo", "english_aliases": [], "chinese_aliases": [], "category": "algorithm", "related_terms": []},
+  {"canonical": "DoubletDetection", "english_aliases": [], "chinese_aliases": [], "category": "algorithm", "related_terms": []}
+]

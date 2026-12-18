@@ -37,4 +37,12 @@ python3 -m pip install -r requirements.txt
 
 首次提问通常需要联网下载 **BAAI/bge-m3** 与 **mlx-community/Qwen3-4B-Instruct-2507-4bit**（各约 2.3GB），之后可离线使用（模型与索引已在本地时）。
 
+侧栏可以选择回答语言：自动、中文或英文。中文问题会按 `doublet_rag/terms/` 里的术语表补上英文检索词。跟随上一问的「它」会在检索时替换成上一问里的方法名。生成仍使用原来的问题。
+
+每条依据旁可以展开「检索过程」，查看改写后的问句、英文检索词和证据检查结果。同一章节的相邻段落会作为上下文交给模型，引用仍指向原来的那一段和页码。
+
+`config/models.yaml` 里重排序和整句翻译默认关闭。打开重排序需要把 `reranker_enabled` 设为 `true` 并填入已经下载到本机的模型名；加载失败时问答仍使用融合排序。没有单独的翻译模型，译文只替换术语表里的词。扫描版 PDF 没有文字层时仍不纳入，不另跑 OCR。
+
+已有的 `data/` 索引不会在启动时删除。父级上下文在某篇论文下次重建索引时写入。评测函数在 `doublet_rag/evaluation.py`。`evaluation/multilingual_dataset.json` 只列出类别名额，没有填入人工复核题。
+
 术语见 [CONTEXT.md](./CONTEXT.md)。

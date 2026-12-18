@@ -51,6 +51,18 @@ def _marked_span(text: str, label: str, other: str) -> str | None:
 
 def build_user_prompt(question: str, passages: list[dict], previous: str | None) -> str:
     parts: list[str] = []
+    language = "zh"
+    for passage in passages:
+        if passage.get("response_language") in {"zh", "en"}:
+            language = passage["response_language"]
+            break
+    if language == "en":
+        parts.append("Answer in English. Keep method names, gene symbols, and numbers as printed.")
+    else:
+        parts.append("用中文回答。方法名保持英文。")
+    note = next((passage.get("evidence_note") for passage in passages if passage.get("evidence_note")), "")
+    if note:
+        parts.append("证据检查：\n" + note + "\n段落里没有的数字不要写。")
     if previous and previous.strip():
         parts.append("上一问（只帮助理解指代，不是依据）：\n" + previous.strip())
     parts.append("当前问题：\n" + question.strip())
@@ -69,10 +81,14 @@ def build_user_prompt(question: str, passages: list[dict], previous: str | None)
         section = passage.get("section") or ""
         if section:
             label = f"{section_labels.get(section, section)} · {label}"
-        parts.append(
+        block = (
             f"[{index}] {label} · 论文：{passage['title']} 第{passage['page']}页\n"
             f"<<<PAPER>>>\n{passage['text']}\n<<<END PAPER>>>"
         )
+        parent = passage.get("parent_text") or ""
+        if parent and parent != passage.get("text"):
+            block += "\n上下文（不能单独引用）：\n" + parent[:1500]
+        parts.append(block)
     return "\n\n".join(parts)
 
 
