@@ -49,6 +49,9 @@ def draw_sidebar(rows: list[dict]) -> None:
         if row["status"] == "included":
             st.sidebar.markdown(f"**{row['title']}**")
             st.sidebar.caption(f"{row['chunks']} 段 · {row['filename']}")
+        elif row["status"] == "duplicate":
+            st.sidebar.markdown(row["filename"])
+            st.sidebar.caption(row["reason"])
         elif row["status"] == "excluded":
             st.sidebar.markdown(row["filename"])
             st.sidebar.caption(f"未纳入：{row['reason']}")

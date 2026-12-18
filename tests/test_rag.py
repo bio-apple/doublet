@@ -20,6 +20,7 @@ from doublet_rag.corpus import (
     paragraphs_from_document,
     title_from_page_data,
     vectors_ready,
+    keyword_terms,
     retrieve,
     retrieval_query,
     select_hits,
@@ -150,6 +151,16 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(retrieval_query("双胞率呢", "那篇的阈值"), "双胞率呢\n那篇的阈值")
         self.assertEqual(retrieval_query(None, "双胞率"), "双胞率")
 
+    def test_keyword_terms_use_the_glossary(self):
+        expanded = keyword_terms("异型双胞和同型双胞")
+        self.assertIn("heterotypic", expanded)
+        self.assertIn("homotypic", expanded)
+        self.assertIn("doublet", expanded)
+        self.assertIn("multiplet", keyword_terms("多胞"))
+        self.assertIn("demultiplexing", keyword_terms("供体分配"))
+        self.assertNotIn("heterotypic", keyword_terms("双胞率"))
+        self.assertEqual(keyword_terms("ambient RNA"), "ambient RNA")
+
 
 class SyncTests(unittest.TestCase):
     def test_add_change_and_delete(self):
@@ -198,6 +209,60 @@ class SyncTests(unittest.TestCase):
                 rows = sync(pdf_dir, data_dir, embed)
                 self.assertEqual(rows, [])
                 self.assertEqual(retrieve("doublet", data_dir, fake_embed), [])
+
+    def test_chinese_term_finds_the_english_paragraph(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / "pdf"
+            data_dir = root / "data"
+            pdf_dir.mkdir()
+            bodies: dict[str, str] = {}
+            body = (
+                "Heterotypic doublets contain two cells of different types "
+                "inside one droplet in this benchmark."
+            )
+            write_pdf(pdf_dir, "note.pdf", body, bodies)
+            with stored_text(bodies):
+                sync(pdf_dir, data_dir, fake_embed)
+                hits = retrieve("异型双胞是什么", data_dir, fake_embed)
+            self.assertTrue(hits)
+            self.assertIn("heterotypic", hits[0]["text"].lower())
+
+    def test_identical_bytes_are_indexed_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / "pdf"
+            data_dir = root / "data"
+            pdf_dir.mkdir()
+            bodies: dict[str, str] = {}
+            body = (
+                "Quartz velvet calibration occupy callers in a doublet paragraph "
+                "that is long enough to be stored."
+            )
+            write_pdf(pdf_dir, "a.pdf", body, bodies)
+            write_pdf(pdf_dir, "b.pdf", body, bodies)
+            calls = {"n": 0}
+
+            def embed(texts):
+                calls["n"] += 1
+                return fake_embed(texts)
+
+            with stored_text(bodies):
+                rows = sync(pdf_dir, data_dir, embed)
+                self.assertEqual(calls["n"], 1)
+                by_name = {row["filename"]: row for row in rows}
+                self.assertEqual(by_name["a.pdf"]["status"], "included")
+                self.assertEqual(by_name["b.pdf"]["status"], "duplicate")
+                self.assertIn("a.pdf", by_name["b.pdf"]["reason"])
+                hits = retrieve("quartz velvet calibration occupy", data_dir, fake_embed)
+                self.assertTrue(hits)
+                self.assertTrue(all(hit["filename"] == "a.pdf" for hit in hits))
+
+                (pdf_dir / "a.pdf").unlink()
+                rows = sync(pdf_dir, data_dir, embed)
+                self.assertEqual(rows[0]["filename"], "b.pdf")
+                self.assertEqual(rows[0]["status"], "included")
+                self.assertEqual(calls["n"], 2)
 
     def test_blank_pdf_is_excluded(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -636,9 +636,41 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
             save_manifest(data_dir, manifest)
             changed = True
 
+    digests = {path.name: sha256_file(path) for path in on_disk}
+    first_for_digest: dict[str, str] = {}
+    for path in on_disk:
+        first_for_digest.setdefault(digests[path.name], path.name)
+
     for path in on_disk:
         name = path.name
-        digest = sha256_file(path)
+        digest = digests[name]
+        winner = first_for_digest[digest]
+        record = files.get(name)
+        if winner != name:
+            if (
+                record
+                and record.get("status") == "duplicate"
+                and record.get("sha256") == digest
+                and record.get("same_as") == winner
+                and record.get("parser") == PARSER_ID
+            ):
+                continue
+            on_progress(f"与 {winner} 是同一份文件：{name}")
+            changed = True
+            _drop_file(collection, name)
+            _drop_lexical(data_dir, name)
+            files[name] = {
+                "filename": name,
+                "title": path.stem,
+                "status": "duplicate",
+                "reason": f"与 {winner} 是同一份文件",
+                "same_as": winner,
+                "chunks": 0,
+                "sha256": digest,
+                "parser": PARSER_ID,
+            }
+            save_manifest(data_dir, manifest)
+            continue
         record = files.get(name)
         if (
             record
@@ -1029,13 +1061,30 @@ def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
             if meta.get("section"):
                 hit["section"] = meta["section"]
             dense_hits.append(hit)
-    lexical = _lexical_hits(query, data_dir)
+    lexical = _lexical_hits(keyword_terms(query), data_dir)
     keyed = {(h["filename"], h["page"], h["text"]): h for h in dense_hits}
     for hit in lexical:
         key = (hit["filename"], hit["page"], hit["text"])
         if key in keyed and keyed[key].get("section"):
             hit["section"] = keyed[key]["section"]
     return select_hits(fuse_hits(dense_hits, lexical))
+
+
+TERM_ENGLISH = (
+    ("异型双胞", "heterotypic"),
+    ("同型双胞", "homotypic"),
+    ("供体分配", "demultiplexing"),
+    ("多胞", "multiplet"),
+    ("双胞", "doublet"),
+)
+
+
+def keyword_terms(text: str) -> str:
+    """Add the glossary's English names for keyword search. The vector query stays as written."""
+    found = [english for chinese, english in TERM_ENGLISH if chinese in text]
+    if not found:
+        return text
+    return text + "\n" + " ".join(found)
 
 
 def retrieval_query(previous: str | None, current: str) -> str:
