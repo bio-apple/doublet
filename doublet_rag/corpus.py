@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import re
 import sqlite3
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from doublet_rag.embed import EMBEDDING_DIM, EMBEDDING_MODEL
@@ -21,6 +23,8 @@ MIN_SENTENCE = 20
 MIN_SIMILARITY = 0.40
 MAX_HITS = 6
 MAX_PER_PAPER = 2
+# Reciprocal rank fusion of the dense list and the keyword list: 1 / (RRF_K + rank).
+RRF_K = 60
 MAX_CHUNK_CHARS = 1200
 MAX_TABLE_CHARS = 2000
 TAIL_MERGE_CHARS = 80
@@ -435,6 +439,11 @@ def extract_paper(path: Path) -> tuple[str, str, list[dict]]:
 
     An empty reason means the paper can be indexed. Uses MinerU's pdftext
     layer reader (txt mode); scanned pages stay out instead of OCR.
+
+    A block from that reader has bbox, lines, and rotation only. It is not
+    marked as a header, footer, or page number, so this path cannot drop
+    running headers by type. A short one still falls out through the sentence
+    and length rules in keep_text.
     """
     try:
         import pypdfium2 as pdfium
@@ -616,11 +625,33 @@ def _index_file(
     return generation
 
 
+@contextmanager
+def _exclusive_sync(data_dir: Path):
+    """One sync at a time, including across Streamlit sessions in this process."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    handle = (data_dir / ".sync.lock").open("a+")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
 def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
-    """Index new and changed PDFs, drop deleted ones, skip unchanged files."""
-    on_progress = on_progress or (lambda _message: None)
+    """Index new and changed PDFs, drop deleted ones, skip unchanged files.
+
+    A second call waits until this one finishes, so two questions cannot
+    delete each other's index generation.
+    """
     pdf_dir = Path(pdf_dir)
     data_dir = Path(data_dir)
+    with _exclusive_sync(data_dir):
+        return _sync(pdf_dir, data_dir, embed, on_progress)
+
+
+def _sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
+    on_progress = on_progress or (lambda _message: None)
     manifest = load_manifest(data_dir)
     files = manifest.setdefault("files", {})
     collection = _collection(data_dir)
@@ -1023,7 +1054,7 @@ def fuse_hits(dense_hits: list[dict], lexical_hits: list[dict]) -> list[dict]:
                 slot["fused"] = 0.0
                 slot["from_bm25"] = False
                 merged[key] = slot
-            slot["fused"] += 1.0 / (60 + rank)
+            slot["fused"] += 1.0 / (RRF_K + rank)
             if source == "bm25":
                 slot["from_bm25"] = True
             elif "score" in hit:

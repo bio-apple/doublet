@@ -19,6 +19,11 @@ def page_png(filename: str, page: int) -> bytes:
     path = (PDF_DIR / filename).resolve()
     if path.parent != PDF_DIR.resolve() or not path.is_file():
         raise FileNotFoundError(filename)
+    return _render_page_png(str(path), page, path.stat().st_mtime_ns)
+
+
+@st.cache_data(show_spinner=False)
+def _render_page_png(path: str, page: int, _mtime_ns: int) -> bytes:
     import pypdfium2 as pdfium
 
     document = pdfium.PdfDocument(path)

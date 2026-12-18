@@ -2,6 +2,8 @@
 
 import re
 import tempfile
+import threading
+import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,6 +14,7 @@ from doublet_rag.embed import EMBEDDING_DIM, EMBEDDING_MODEL
 from doublet_rag.ask import answer_question, failure_line
 from doublet_rag.corpus import (
     LEXICAL_SCHEMA_VERSION,
+    RRF_K,
     blocks_to_paragraphs,
     clean_block,
     fuse_hits,
@@ -68,6 +71,11 @@ class ParseTests(unittest.TestCase):
     def test_reference_heading(self):
         self.assertTrue(is_reference_heading("References"))
         self.assertFalse(is_reference_heading("See the references in the methods."))
+
+    def test_fuse_uses_the_named_rank_constant(self):
+        dense = [{"filename": "a.pdf", "page": 1, "text": "alpha", "score": 0.9}]
+        fused = fuse_hits(dense, [])
+        self.assertAlmostEqual(fused[0]["fused"], 1.0 / RRF_K)
 
     def test_select_hits_caps_papers_and_drops_weak_scores(self):
         hits = []
@@ -247,6 +255,53 @@ class SyncTests(unittest.TestCase):
                 rows = sync(pdf_dir, data_dir, embed)
                 self.assertEqual(rows, [])
                 self.assertEqual(retrieve("doublet", data_dir, fake_embed), [])
+
+    def test_second_sync_waits_for_the_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / "pdf"
+            data_dir = root / "data"
+            pdf_dir.mkdir()
+            bodies: dict[str, str] = {}
+            body = (
+                "Quartz velvet calibration occupy callers in a doublet paragraph "
+                "that is long enough to be stored."
+            )
+            write_pdf(pdf_dir, "note.pdf", body, bodies)
+            phase: list[str] = []
+            release = threading.Event()
+
+            def embed(texts):
+                phase.append("embed-start")
+                self.assertTrue(release.wait(timeout=2))
+                phase.append("embed-end")
+                return fake_embed(texts)
+
+            def first():
+                sync(pdf_dir, data_dir, embed)
+
+            def second():
+                sync(pdf_dir, data_dir, embed)
+                phase.append("second-done")
+
+            with stored_text(bodies):
+                first_thread = threading.Thread(target=first)
+                second_thread = threading.Thread(target=second)
+                first_thread.start()
+                deadline = time.time() + 3
+                while "embed-start" not in phase and time.time() < deadline:
+                    time.sleep(0.01)
+                self.assertIn("embed-start", phase)
+                second_thread.start()
+                time.sleep(0.2)
+                self.assertNotIn("second-done", phase)
+                release.set()
+                first_thread.join(timeout=3)
+                second_thread.join(timeout=3)
+
+            self.assertFalse(first_thread.is_alive())
+            self.assertFalse(second_thread.is_alive())
+            self.assertLess(phase.index("embed-end"), phase.index("second-done"))
 
     def test_chinese_term_finds_the_english_paragraph(self):
         with tempfile.TemporaryDirectory() as tmp:
