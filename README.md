@@ -20,14 +20,18 @@ _A literature-grounded AI assistant for single-cell doublet detection._
 
 ## 系统要求
 
-需要 **macOS** 和 **Apple Silicon**（M 系列）。生成模型通过 MLX 在本机 GPU 上运行，不提供 CPU、CUDA 或其他推理后端。内存建议 16GB 以上；这台机器按 24GB 来用。
+需要 **macOS** 和 **Apple Silicon**（M 系列）。生成模型通过 MLX 在本机 GPU 上运行，不提供 CPU、CUDA 或其他推理后端。内存建议 16GB 以上；这台机器按 24GB 来用。推荐 Python **3.12**。Python 依赖以 [`requirements.txt`](./requirements.txt) 中的版本范围为准；作者在 **M4 / Python 3.12** 上验证过一组环境，其中包括 streamlit **1.68.0**、chromadb **1.5.9**、sentence-transformers **6.3.0**、mineru **3.4.5**、pypdfium2 **5.10.1**、mlx-lm **0.31.3**。这些数字是实测记录，不是要你必须装成完全相同的小版本号。
 
 ## 使用
+
+官方安装与启动顺序如下：
 
 ```bash
 python3 -m pip install -r requirements.txt
 ./start.sh
 ```
+
+`./start.sh` **不会**执行 `pip` 安装，只会检查依赖是否已能导入；若缺包会直接退出，并提示你执行 `python3 -m pip install -r requirements.txt`。
 
 浏览器会打开 `http://127.0.0.1:8501`。把论文 PDF 放进 `pdf/`；增删改后，**下一次提问**会自动重建索引。
 

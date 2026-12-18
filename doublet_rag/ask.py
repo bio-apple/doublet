@@ -37,6 +37,8 @@ def answer_question(
     ``(conclusion, glosses)``. Passages are the only evidence.
     """
     sync(pdf_dir, data_dir, embed, on_progress)
+    if on_progress:
+        on_progress("正在检索相关段落…")
     hits = retrieve(retrieval_query(previous, question), data_dir, embed)
     if not hits:
         return {"conclusion": NO_EVIDENCE, "citations": []}

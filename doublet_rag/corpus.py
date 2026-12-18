@@ -628,6 +628,8 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
     names = {path.name for path in on_disk}
     changed = False
 
+    on_progress("正在检查 pdf 文件夹里的论文…")
+
     for name in list(files):
         if name not in names:
             on_progress(f"正在移除：{name}")
@@ -690,7 +692,7 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
                 _drop_other_generations(collection, data_dir, name, generation)
                 continue
 
-        on_progress(f"正在处理：{name}")
+        on_progress(f"正在读取《{name}》的文字层…")
         changed = True
         title, reason, paragraphs = extract_paper(path)
         if reason or not paragraphs:
@@ -719,6 +721,7 @@ def sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
             on_progress(f"向量条数或长度不符，保留旧索引：{name}")
             continue
 
+        on_progress(f"正在写入检索索引：{title}")
         try:
             generation = _index_file(
                 collection, name, digest, title, paragraphs, vectors, data_dir

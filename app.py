@@ -110,9 +110,13 @@ def draw_citations(citations: list[dict], message_index: int) -> None:
 
 
 def ask(question: str, previous: str | None) -> None:
-    with st.status("正在对齐文献…", expanded=True) as status:
+    with st.status("正在更新文献索引…", expanded=True) as status:
         def on_progress(message: str) -> None:
             status.write(message)
+            if message == "正在检索相关段落…":
+                status.update(label="正在检索相关段落…")
+            elif message == "正在根据段落写结论…":
+                status.update(label="正在写结论…")
 
         try:
             result = answer_question(
@@ -137,7 +141,7 @@ def ask(question: str, previous: str | None) -> None:
                 }
             )
             return
-        status.update(label="文献已对齐", state="complete", expanded=False)
+        status.update(label="回答好了", state="complete", expanded=False)
 
     st.session_state.messages.append(
         {

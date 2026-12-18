@@ -205,13 +205,28 @@ class SyncTests(unittest.TestCase):
                 return fake_embed(texts)
 
             with stored_text(bodies):
-                rows = sync(pdf_dir, data_dir, embed)
+                messages: list[str] = []
+
+                def track(message: str) -> None:
+                    messages.append(message)
+
+                rows = sync(pdf_dir, data_dir, embed, track)
                 self.assertEqual(rows[0]["status"], "included")
                 self.assertGreater(rows[0]["chunks"], 0)
                 self.assertEqual(calls["n"], 1)
+                self.assertEqual(messages[0], "正在检查 pdf 文件夹里的论文…")
+                self.assertIn("正在读取《note.pdf》的文字层…", messages)
+                self.assertTrue(
+                    any(msg.startswith("正在把段落变成向量：") for msg in messages)
+                )
+                self.assertTrue(
+                    any(msg.startswith("正在写入检索索引：") for msg in messages)
+                )
 
-                sync(pdf_dir, data_dir, embed)
+                messages.clear()
+                sync(pdf_dir, data_dir, embed, track)
                 self.assertEqual(calls["n"], 1)
+                self.assertEqual(messages[-1], "文献没有变化")
 
                 revised = (
                     "Triplets counted as multiplets inside amber captures after the revision "
@@ -551,6 +566,61 @@ class AskTests(unittest.TestCase):
             self.assertEqual(result["conclusion"], "库里没有依据。")
             self.assertEqual(result["citations"], [])
             self.assertEqual(seen, [])
+
+    def test_answer_question_reports_retrieve_before_hits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / "pdf"
+            pdf_dir.mkdir()
+            messages: list[str] = []
+
+            def generate(_question, _passages, previous=None):
+                return "不应出现", []
+
+            result = answer_question(
+                pdf_dir,
+                root / "data",
+                "双胞率",
+                None,
+                fake_embed,
+                generate,
+                messages.append,
+            )
+            self.assertEqual(result["conclusion"], "库里没有依据。")
+            self.assertIn("正在检索相关段落…", messages)
+            self.assertNotIn("正在根据段落写结论…", messages)
+
+    def test_answer_question_reports_generate_when_there_are_hits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pdf_dir = root / "pdf"
+            pdf_dir.mkdir()
+            bodies: dict[str, str] = {}
+            write_pdf(
+                pdf_dir,
+                "note.pdf",
+                "Quartz velvet calibration occupy callers doublet threshold "
+                "forty two percent today and the paragraph is long enough.",
+                bodies,
+            )
+            messages: list[str] = []
+
+            def generate(_question, _passages, previous=None):
+                return "有结论。", []
+
+            with stored_text(bodies):
+                answer_question(
+                    pdf_dir,
+                    root / "data",
+                    "doublet threshold",
+                    None,
+                    fake_embed,
+                    generate,
+                    messages.append,
+                )
+            retrieve_at = messages.index("正在检索相关段落…")
+            generate_at = messages.index("正在根据段落写结论…")
+            self.assertLess(retrieve_at, generate_at)
 
     def test_previous_question_retrieves_and_gloss_stays_with_the_passage(self):
         with tempfile.TemporaryDirectory() as tmp:
