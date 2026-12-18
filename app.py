@@ -57,7 +57,7 @@ def draw_sidebar(rows: list[dict]) -> None:
             st.sidebar.caption(row["reason"])
 
 
-def draw_citations(citations: list[dict]) -> None:
+def draw_citations(citations: list[dict], message_index: int) -> None:
     kind_labels = {"table": "表格", "figure": "图注"}
     section_labels = {
         "abstract": "摘要",
@@ -81,14 +81,22 @@ def draw_citations(citations: list[dict]) -> None:
             if citation.get("gloss"):
                 st.markdown(citation["gloss"])
             st.text(citation["text"])
-            try:
-                st.image(
-                    page_png(citation["filename"], citation["page"]),
-                    caption=f"第 {citation['page']} 页",
-                    width="stretch",
-                )
-            except Exception as exc:
-                st.caption(f"这一页暂时打不开：{exc}")
+            token = f"{message_index}:{index}:{citation['filename']}:{citation['page']}"
+            open_pages = st.session_state.setdefault("open_pages", set())
+            if token not in open_pages and st.button(
+                "查看这一页",
+                key=f"open-page-{message_index}-{index}",
+            ):
+                open_pages.add(token)
+            if token in open_pages:
+                try:
+                    st.image(
+                        page_png(citation["filename"], citation["page"]),
+                        caption=f"第 {citation['page']} 页",
+                        width="stretch",
+                    )
+                except Exception as exc:
+                    st.caption(f"这一页暂时打不开：{exc}")
 
 
 def ask(question: str, previous: str | None) -> None:
@@ -145,11 +153,11 @@ def main() -> None:
             "依据来自论文原文，不是对你自己的测序数据做判定。"
         )
 
-    for message in st.session_state.messages:
+    for message_index, message in enumerate(st.session_state.messages):
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
             if message["role"] == "assistant":
-                draw_citations(message.get("citations") or [])
+                draw_citations(message.get("citations") or [], message_index)
 
     question = st.chat_input("问文献里对双胞、双胞率或检测方法的表述")
     if not question:
