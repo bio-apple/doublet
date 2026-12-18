@@ -9,6 +9,18 @@ from doublet_rag.corpus import retrieval_query, retrieve, sync
 NO_EVIDENCE = "库里没有依据。"
 
 
+def failure_line(exc: BaseException) -> str:
+    """Exception type and its first line, for the status under a failed question."""
+    first = ""
+    for line in str(exc).splitlines():
+        if line.strip():
+            first = line.strip()
+            break
+    if not first:
+        return type(exc).__name__
+    return f"{type(exc).__name__}: {first[:200]}"
+
+
 def answer_question(
     pdf_dir: Path,
     data_dir: Path,

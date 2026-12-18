@@ -8,7 +8,7 @@ from pathlib import Path
 import streamlit as st
 
 from doublet_rag.answer import generate_answer
-from doublet_rag.ask import answer_question
+from doublet_rag.ask import answer_question, failure_line
 from doublet_rag.corpus import DATA_DIR, PDF_DIR, load_manifest, sidebar_rows
 from doublet_rag.embed import embed_texts
 
@@ -117,12 +117,15 @@ def ask(question: str, previous: str | None) -> None:
                 generate_answer,
                 on_progress,
             )
-        except Exception:
-            status.update(label="这次没有写成", state="error", expanded=False)
+        except Exception as exc:
+            detail = failure_line(exc)
+            status.update(label="这次没有写成", state="error", expanded=True)
+            status.write(detail)
             st.session_state.messages.append(
                 {
                     "role": "assistant",
                     "content": "这次没有写成。请再问一次。",
+                    "detail": detail,
                     "citations": [],
                 }
             )
@@ -159,6 +162,8 @@ def main() -> None:
     for message_index, message in enumerate(st.session_state.messages):
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
+            if message.get("detail"):
+                st.caption(message["detail"])
             if message["role"] == "assistant":
                 draw_citations(message.get("citations") or [], message_index)
 

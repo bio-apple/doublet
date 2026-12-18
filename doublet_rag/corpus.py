@@ -25,6 +25,7 @@ MAX_CHUNK_CHARS = 1200
 MAX_TABLE_CHARS = 2000
 TAIL_MERGE_CHARS = 80
 PARSER_ID = "mineru-pdftext-hybrid-v2"
+LEXICAL_SCHEMA_VERSION = 1
 REF_HEADING = re.compile(
     r"^(references|bibliography|literature cited|参考文献)\b",
     re.IGNORECASE,
@@ -769,28 +770,50 @@ def _ensure_lexical_schema(connection: sqlite3.Connection) -> None:
             doc_id UNINDEXED
         )
     """
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS schema_meta (version INTEGER NOT NULL)"
+    )
     names = {
         row[0]
         for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
-    if "passages" not in names:
-        connection.execute(schema)
+    row = connection.execute("SELECT version FROM schema_meta").fetchone()
+    version = None if row is None else int(row[0])
+    columns = (
+        [info[1] for info in connection.execute("PRAGMA table_info(passages)")]
+        if "passages" in names
+        else []
+    )
+    current = "generation" in columns and "doc_id" in columns
+    if current and version == LEXICAL_SCHEMA_VERSION:
+        return
+    if current and version is None:
+        _write_schema_version(connection)
         connection.commit()
         return
-    columns = [row[1] for row in connection.execute("PRAGMA table_info(passages)")]
-    if "generation" in columns and "doc_id" in columns:
-        return
-    connection.execute("ALTER TABLE passages RENAME TO passages_old")
-    connection.execute(schema)
-    connection.execute(
-        """
-        INSERT INTO passages(body, filename, title, page, kind, generation, doc_id)
-        SELECT body, filename, COALESCE(title, ''), COALESCE(page, ''), COALESCE(kind, ''), '', ''
-        FROM passages_old
-        """
-    )
-    connection.execute("DROP TABLE passages_old")
+    if "passages" in names:
+        connection.execute("ALTER TABLE passages RENAME TO passages_old")
+        connection.execute(schema)
+        connection.execute(
+            """
+            INSERT INTO passages(body, filename, title, page, kind, generation, doc_id)
+            SELECT body, filename, COALESCE(title, ''), COALESCE(page, ''), COALESCE(kind, ''), '', ''
+            FROM passages_old
+            """
+        )
+        connection.execute("DROP TABLE passages_old")
+    else:
+        connection.execute(schema)
+    _write_schema_version(connection)
     connection.commit()
+
+
+def _write_schema_version(connection: sqlite3.Connection) -> None:
+    connection.execute("DELETE FROM schema_meta")
+    connection.execute(
+        "INSERT INTO schema_meta(version) VALUES (?)",
+        (LEXICAL_SCHEMA_VERSION,),
+    )
 
 
 def _drop_lexical(data_dir: Path, filename: str) -> None:

@@ -9,8 +9,9 @@ from unittest.mock import patch
 
 from doublet_rag.answer import parse_answer
 from doublet_rag.embed import EMBEDDING_DIM, EMBEDDING_MODEL
-from doublet_rag.ask import answer_question
+from doublet_rag.ask import answer_question, failure_line
 from doublet_rag.corpus import (
+    LEXICAL_SCHEMA_VERSION,
     blocks_to_paragraphs,
     clean_block,
     fuse_hits,
@@ -147,6 +148,13 @@ class ParseTests(unittest.TestCase):
         chosen = select_hits(fuse_hits(dense, lexical))
         self.assertEqual([hit["text"] for hit in chosen], ["Scrublet"])
 
+    def test_failure_line_keeps_the_type_and_first_line(self):
+        self.assertEqual(
+            failure_line(RuntimeError("模型加载失败\n更多细节")),
+            "RuntimeError: 模型加载失败",
+        )
+        self.assertEqual(failure_line(RuntimeError("   ")), "RuntimeError")
+
     def test_retrieval_query_uses_the_previous_question_only(self):
         self.assertEqual(retrieval_query("双胞率呢", "那篇的阈值"), "双胞率呢\n那篇的阈值")
         self.assertEqual(retrieval_query(None, "双胞率"), "双胞率")
@@ -263,6 +271,26 @@ class SyncTests(unittest.TestCase):
                 self.assertEqual(rows[0]["filename"], "b.pdf")
                 self.assertEqual(rows[0]["status"], "included")
                 self.assertEqual(calls["n"], 2)
+
+    def test_lexical_schema_version_is_one(self):
+        import sqlite3
+
+        from doublet_rag.corpus import _lexical
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            connection = _lexical(data_dir)
+            try:
+                version = connection.execute("SELECT version FROM schema_meta").fetchone()[0]
+            finally:
+                connection.close()
+            again = sqlite3.connect(data_dir / "lexical.sqlite")
+            try:
+                stored = again.execute("SELECT version FROM schema_meta").fetchone()[0]
+            finally:
+                again.close()
+            self.assertEqual(version, LEXICAL_SCHEMA_VERSION)
+            self.assertEqual(stored, 1)
 
     def test_blank_pdf_is_excluded(self):
         with tempfile.TemporaryDirectory() as tmp:
