@@ -33,7 +33,7 @@ python3 -m pip install -r requirements.txt
 
 `./start.sh` **不会**执行 `pip` 安装，只会检查依赖是否已能导入；若缺包会直接退出，并提示你执行 `python3 -m pip install -r requirements.txt`。
 
-浏览器会打开 `http://127.0.0.1:8501`。把论文 PDF 放进 `pdf/`；增删改后，**下一次提问**会自动重建索引。
+浏览器会打开 `http://127.0.0.1:8501`。这个地址是固定的：8501 已被占用时，程序会退出，不会改到别的端口。先结束占用 8501 的进程（常见是另一个还开着的本程序），再运行 `./start.sh`。把论文 PDF 放进 `pdf/`；增删改后，**下一次提问**会自动重建索引。
 
 首次提问通常需要联网下载 **BAAI/bge-m3** 与 **mlx-community/Qwen3-4B-Instruct-2507-4bit**（各约 2.3GB），之后可离线使用（模型与索引已在本地时）。
 
