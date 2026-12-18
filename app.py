@@ -86,20 +86,27 @@ def draw_citations(citations: list[dict], message_index: int) -> None:
             st.text(citation["text"])
             token = f"{message_index}:{index}:{citation['filename']}:{citation['page']}"
             open_pages = st.session_state.setdefault("open_pages", set())
-            if token not in open_pages and st.button(
-                "查看这一页",
-                key=f"open-page-{message_index}-{index}",
-            ):
-                open_pages.add(token)
-            if token in open_pages:
-                try:
-                    st.image(
-                        page_png(citation["filename"], citation["page"]),
-                        caption=f"第 {citation['page']} 页",
-                        width="stretch",
-                    )
-                except Exception as exc:
-                    st.caption(f"这一页暂时打不开：{exc}")
+            if token not in open_pages:
+                if st.button(
+                    "查看这一页",
+                    key=f"open-page-{message_index}-{index}",
+                ):
+                    open_pages.add(token)
+            else:
+                if st.button(
+                    "收起",
+                    key=f"close-page-{message_index}-{index}",
+                ):
+                    open_pages.discard(token)
+                else:
+                    try:
+                        st.image(
+                            page_png(citation["filename"], citation["page"]),
+                            caption=f"第 {citation['page']} 页",
+                            width="stretch",
+                        )
+                    except Exception as exc:
+                        st.caption(f"这一页暂时打不开：{exc}")
 
 
 def ask(question: str, previous: str | None) -> None:

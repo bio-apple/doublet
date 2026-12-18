@@ -19,6 +19,8 @@ from doublet_rag.corpus import (
     keep_text,
     load_manifest,
     paragraphs_from_document,
+    split_on_sentences,
+    text_kind,
     title_from_page_data,
     vectors_ready,
     keyword_terms,
@@ -96,6 +98,13 @@ class ParseTests(unittest.TestCase):
         self.assertIn("[12]", conclusion)
         self.assertIn("[1]", conclusion)
 
+    def test_unknown_passage_before_punctuation_is_removed(self):
+        conclusion, _glosses = parse_answer(
+            "结论：上升[9]。双胞率上升。[1]\n释义：\n1. 一段。",
+            1,
+        )
+        self.assertEqual(conclusion, "上升。双胞率上升。[1]")
+
     def test_sections_parse_in_either_order(self):
         conclusion, glosses = parse_answer("释义：\n1. 先写释义。\n结论：双胞率上升。[1]", 1)
         self.assertEqual(conclusion, "双胞率上升。[1]")
@@ -125,6 +134,12 @@ class ParseTests(unittest.TestCase):
         self.assertFalse(keep_text("Methods"))
         self.assertTrue(keep_text("Figure 1. Doublet rate by caller."))
         self.assertTrue(keep_text("Table 1. Benchmark datasets and rates."))
+
+    def test_supplementary_caption_labels(self):
+        self.assertEqual(text_kind("Table S1. Supplementary rates."), "table")
+        self.assertEqual(text_kind("Figure S2. Extra plots."), "figure")
+        self.assertEqual(text_kind("表 S1. 补充表格。"), "table")
+        self.assertEqual(text_kind("图 S2. 补充图。"), "figure")
 
     def test_keyword_hit_survives_a_weak_vector_score(self):
         lexical = [
@@ -339,7 +354,7 @@ class SyncTests(unittest.TestCase):
                 },
                 {
                     "type": "text",
-                    "text": "Scrublet 4.2% DoubletFinder 5.1% on the same droplets today.",
+                    "text": "Scrublet 4.2% DoubletFinder 5.1%",
                     "page_idx": 2,
                 },
             ],
@@ -476,6 +491,41 @@ class ChunkingTests(unittest.TestCase):
         self.assertNotIn("RESULTS", texts)
         self.assertEqual(len(paragraphs), 1)
         self.assertEqual(paragraphs[0]["section"], "results")
+
+    def test_table_does_not_absorb_following_short_sentence(self):
+        sentence = "Doublet rates vary by caller."
+        paragraphs = blocks_to_paragraphs(
+            [
+                ("RESULTS", 2),
+                ("Table 1. Doublet rates across eight callers.", 2),
+                (sentence, 2),
+            ]
+        )
+        tables = [item for item in paragraphs if item["kind"] == "table"]
+        bodies = [item for item in paragraphs if item["kind"] == "paragraph"]
+        self.assertEqual(len(tables), 1)
+        self.assertEqual(len(bodies), 1)
+        self.assertNotIn("vary by caller", tables[0]["text"])
+        self.assertEqual(bodies[0]["text"], sentence)
+        self.assertEqual(bodies[0]["section"], "results")
+
+    def test_chinese_splits_without_space_after_period(self):
+        piece = "第一句说明双胞率。" + "第二句继续说明异型双胞和同型双胞的定义与区别。" * 12
+        chunks = split_on_sentences(piece, 200)
+        self.assertGreater(len(chunks), 1)
+
+    def test_version_number_is_not_split_on_decimal_period(self):
+        intro = "We used tool version 3.5 throughout the benchmark. "
+        rest = ("The same droplets were analyzed with eight callers. " * 5).strip()
+        text = intro + rest
+        chunks = split_on_sentences(text, 200)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all("3.5" in chunk or "3.5" not in chunk for chunk in chunks))
+        joined = " ".join(chunks)
+        self.assertIn("3.5", joined)
+        for chunk in chunks:
+            if "3" in chunk and "version" in chunk:
+                self.assertIn("3.5", chunk)
 
 
 class AskTests(unittest.TestCase):

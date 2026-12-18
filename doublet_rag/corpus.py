@@ -30,8 +30,8 @@ REF_HEADING = re.compile(
     r"^(references|bibliography|literature cited|参考文献)\b",
     re.IGNORECASE,
 )
-FIGURE_CAPTION = re.compile(r"^(figure|fig\.|图)\s*\d", re.IGNORECASE)
-TABLE_CAPTION = re.compile(r"^(table|表)\s*\d", re.IGNORECASE)
+FIGURE_CAPTION = re.compile(r"^(figure|fig\.|图)\s*S?\s*\d", re.IGNORECASE)
+TABLE_CAPTION = re.compile(r"^(table|表)\s*S?\s*\d", re.IGNORECASE)
 SENTENCE_END = re.compile(r"[.?!。！？]$")
 SKIP_BLOCK_TYPES = {"header", "footer", "page_number", "aside_text"}
 REFERENCE_TYPES = {"ref_text", "reference"}
@@ -151,7 +151,7 @@ def is_table_cell_fragment(text: str) -> bool:
 def split_on_sentences(text: str, max_len: int) -> list[str]:
     if len(text) <= max_len:
         return [text]
-    parts = re.split(r"(?<=[.?!。！？])\s+", text)
+    parts = re.split(r"(?<=[。！？])|(?<=[.?!])\s+", text)
     chunks: list[str] = []
     current = ""
     for part in parts:
@@ -245,7 +245,7 @@ class _BlockCollector:
             return True
         if keep_text(text) and text_kind(text) == "paragraph" and len(text) >= MIN_CHARS:
             return False
-        return True
+        return False
 
     def feed(self, text: str, page: int) -> None:
         if self.in_refs:
@@ -969,6 +969,7 @@ def _lexical_hits(query: str, data_dir: Path, limit: int = 24) -> list[dict]:
     match = _fts_query(query)
     if not match or not _lexical_path(data_dir).exists():
         return []
+    fetch_limit = max(64, limit * 4)
     connection = _lexical(data_dir)
     try:
         rows = connection.execute(
@@ -979,7 +980,7 @@ def _lexical_hits(query: str, data_dir: Path, limit: int = 24) -> list[dict]:
             ORDER BY bm25(passages)
             LIMIT ?
             """,
-            (match, limit),
+            (match, fetch_limit),
         ).fetchall()
     except sqlite3.OperationalError:
         return []
@@ -1002,6 +1003,8 @@ def _lexical_hits(query: str, data_dir: Path, limit: int = 24) -> list[dict]:
                 "from_bm25": True,
             }
         )
+        if len(hits) >= limit:
+            break
     return hits
 
 

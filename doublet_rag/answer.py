@@ -22,12 +22,19 @@ _PACK = None
 def bind_passage_marks(conclusion: str, count: int) -> str:
     """Check passage numbers that sit at the end of a sentence."""
 
+    def keep_before_punct(match: re.Match) -> str:
+        number = int(match.group(1))
+        if 1 <= number <= count:
+            return match.group(0)
+        return ""
+
     def keep(match: re.Match) -> str:
         numbers = [int(number) for number in re.findall(r"\[(\d+)\]", match.group(0))]
         kept = "".join(f"[{number}]" for number in numbers if 1 <= number <= count)
         return match.group(1) + kept
 
-    text = re.sub(r"([。！？.!?])(\s*\[\d+\])+", keep, conclusion)
+    text = re.sub(r"\[(\d+)\](?=[。！？.!?])", keep_before_punct, conclusion)
+    text = re.sub(r"([。！？.!?])(\s*\[\d+\])+", keep, text)
     text = re.sub(r"[ \t]{2,}", " ", text)
     return text.strip()
 
