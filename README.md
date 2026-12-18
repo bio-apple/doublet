@@ -41,7 +41,11 @@ python3 -m pip install -r requirements.txt
 
 每条依据旁可以展开「检索过程」，查看改写后的问句、英文检索词和证据检查结果。同一章节的相邻段落会作为上下文交给模型，引用仍指向原来的那一段和页码。
 
-`config/models.yaml` 里重排序和整句翻译默认关闭。打开重排序需要把 `reranker_enabled` 设为 `true` 并填入已经下载到本机的模型名；加载失败时问答仍使用融合排序。没有单独的翻译模型，译文只替换术语表里的词。扫描版 PDF 没有文字层时仍不纳入，不另跑 OCR。
+`config/models.yaml` / `config/language.yaml` / `config/ocr.yaml` 控制 3.1 能力：
+
+- **重排序**：默认 `reranker_enabled: false`。设为 `true` 后会用 `sentence-transformers` 加载 `BAAI/bge-reranker-v2-m3`（与 BGE-M3 嵌入无关，首次需联网下载）。侧栏「高级设置」也可临时开关。加载或推理失败时自动回退 RRF 融合顺序。
+- **翻译辅助**：默认关闭整句翻译；打开 `translation_enabled` 后，中文问句会多一条整句英译检索分支，中文回答时可为命中段落附上「译文辅助」（依据仍是英文原文）。整句走本机 Qwen3（`mlx-lm`，与作答共用模型）；失败时回退术语表替换。`terminology_version` 变更会换缓存键。
+- **扫描版 OCR**：默认 `ocr_enabled: true`。索引时若文字层过薄，会尝试调用 **OCRmyPDF** 在 `data/parsed/` 生成可检索副本，不改动 `pdf/` 原文件。本机需安装 CLI，例如 `brew install ocrmypdf` 或 `pip install ocrmypdf`（未写入 `requirements.txt`，按需安装）。
 
 已有的 `data/` 索引不会在启动时删除。父级上下文在某篇论文下次重建索引时写入。评测函数在 `doublet_rag/evaluation.py`。`evaluation/multilingual_dataset.json` 只列出类别名额，没有填入人工复核题。
 

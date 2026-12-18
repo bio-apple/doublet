@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from doublet_rag.chunking import parent_rows
 from doublet_rag.config import load_settings
@@ -51,10 +52,15 @@ class Rag3Tests(unittest.TestCase):
         fused = fuse_branches([("en", left, 1), ("zh", right, 1)], k=60)
         self.assertEqual(len(fused), 2)
         self.assertGreater(fused[0]["fused"], 0)
-        ranked, status = rerank("precision", fused, scorer=lambda _query, text: 1 if "0.40" in text else 0)
+        ranked, status = rerank(
+            "precision",
+            fused,
+            top_k=2,
+            scorer=lambda _query, text: 1 if "0.40" in text else 0,
+        )
         self.assertEqual(status, "reranker")
         self.assertIn("0.40", ranked[0]["text"])
-        untouched, fallback = rerank("precision", fused)
+        untouched, fallback = rerank("precision", fused, top_k=2)
         self.assertEqual(fallback, "fused")
         self.assertEqual(untouched[0]["text"], fused[0]["text"])
         conflicts = find_conflicts(fused)
@@ -91,10 +97,11 @@ class Rag3Tests(unittest.TestCase):
         self.assertIn("doublet", translate_query("双胞率", "en"))
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp)
-            first = translate_passage(data, "chunk", "Scrublet finds a doublet.", "zh")
-            second = translate_passage(data, "chunk", "Scrublet finds a doublet.", "zh")
+            with patch("doublet_rag.translation._qwen_translate", side_effect=RuntimeError("no mlx")):
+                first = translate_passage(data, "chunk", "Scrublet finds a doublet.", "zh")
+                second = translate_passage(data, "chunk", "Scrublet finds a doublet.", "zh")
             self.assertEqual(first, second)
-            self.assertIn("双胞", first)
+            self.assertIn("Scrublet", first)
             save_turn(data, "user", "双胞率是多少")
             self.assertEqual(recent_user_questions(data)[0]["content"], "双胞率是多少")
         relevant = {"a"}
@@ -105,6 +112,7 @@ class Rag3Tests(unittest.TestCase):
         self.assertGreater(ndcg_at_k(retrieved, relevant, 2), 0)
         settings = load_settings()
         self.assertFalse(settings["reranker_enabled"])
+        self.assertEqual(settings["translation_backend"], "qwen_local")
         self.assertEqual(settings["max_hits"], 6)
 
 

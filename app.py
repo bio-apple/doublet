@@ -10,8 +10,10 @@ import streamlit as st
 
 from doublet_rag.answer import generate_answer
 from doublet_rag.ask import answer_question, failure_line
+from doublet_rag.config import load_settings
 from doublet_rag.corpus import DATA_DIR, PDF_DIR, load_manifest, sidebar_rows
 from doublet_rag.embed import embed_texts
+from doublet_rag.ocr import ocrmypdf_available
 
 st.set_page_config(page_title="单细胞双胞检测文献智能助手", layout="wide")
 
@@ -54,7 +56,8 @@ def draw_sidebar(rows: list[dict]) -> None:
     for row in rows:
         if row["status"] == "included":
             st.sidebar.markdown(f"**{row['title']}**")
-            st.sidebar.caption(f"{row['chunks']} 段 · {row['filename']}")
+            method = row.get("extraction_method") or "native"
+            st.sidebar.caption(f"{row['chunks']} 段 · {method} · {row['filename']}")
         elif row["status"] == "duplicate":
             st.sidebar.markdown(row["filename"])
             st.sidebar.caption(row["reason"])
@@ -124,7 +127,13 @@ def draw_citations(citations: list[dict], message_index: int) -> None:
                         st.caption(f"这一页暂时打不开：{exc}")
 
 
-def ask(question: str, previous: str | None, response_language: str | None = None) -> None:
+def ask(
+    question: str,
+    previous: str | None,
+    response_language: str | None = None,
+    reranker_enabled: bool | None = None,
+    translation_enabled: bool | None = None,
+) -> None:
     with st.status("正在更新文献索引…", expanded=True) as status:
         def on_progress(message: str) -> None:
             status.write(message)
@@ -143,6 +152,8 @@ def ask(question: str, previous: str | None, response_language: str | None = Non
                 generate_answer,
                 on_progress,
                 response_language,
+                reranker_enabled,
+                translation_enabled,
             )
         except Exception as exc:
             detail = failure_line(exc)
@@ -184,6 +195,26 @@ def main() -> None:
     draw_sidebar(rows)
     language_label = st.sidebar.selectbox("回答语言", ["自动", "中文", "英文"])
     response_language = {"自动": None, "中文": "zh", "英文": "en"}[language_label]
+    settings = load_settings()
+    with st.sidebar.expander("高级设置"):
+        use_reranker = st.checkbox(
+            "启用重排序",
+            value=bool(st.session_state.get("use_reranker", settings["reranker_enabled"])),
+        )
+        use_translation = st.checkbox(
+            "翻译辅助",
+            value=bool(st.session_state.get("use_translation", settings["translation_enabled"])),
+        )
+        st.session_state["use_reranker"] = use_reranker
+        st.session_state["use_translation"] = use_translation
+        st.caption(
+            f"重排序模型：{'已配置' if settings.get('reranker_model') else '未配置'} · "
+            f"加载可用：{'是' if use_reranker and settings.get('reranker_model') else '否'}"
+        )
+        st.caption(
+            f"翻译：{settings.get('translation_backend')} · "
+            f"OCR：{'已安装 ocrmypdf' if ocrmypdf_available() else '未安装 ocrmypdf'}"
+        )
 
     if not st.session_state.messages:
         st.info(
@@ -201,7 +232,11 @@ def main() -> None:
                 if diagnostics:
                     with st.expander("检索过程"):
                         st.write("改写后的问句：", diagnostics.get("rewritten_query") or "")
-                        st.write("英文检索词：", " ".join(diagnostics.get("domain_terms") or []))
+                        st.write("英文检索词：", diagnostics.get("english_query") or "")
+                        st.write("重排序：", diagnostics.get("rerank_mode") or "")
+                        timings = diagnostics.get("timings_ms") or {}
+                        if timings:
+                            st.write("耗时（毫秒）：", timings)
                         evidence = message.get("evidence") or {}
                         if evidence:
                             st.write("证据检查：", evidence.get("status"), evidence.get("reason"))
@@ -213,7 +248,13 @@ def main() -> None:
     question = question.strip()
     previous = last_user_question(st.session_state.messages)
     st.session_state.messages.append({"role": "user", "content": question})
-    ask(question, previous, response_language)
+    ask(
+        question,
+        previous,
+        response_language,
+        st.session_state.get("use_reranker"),
+        st.session_state.get("use_translation"),
+    )
     st.rerun()
 
 

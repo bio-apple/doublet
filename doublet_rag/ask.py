@@ -6,10 +6,13 @@ import logging
 from pathlib import Path
 
 from doublet_rag.citation import build_citation
+from doublet_rag.config import runtime_settings
 from doublet_rag.conversation import save_turn
 from doublet_rag.corpus import sync
+from doublet_rag.diagnostics import StepTimer
 from doublet_rag.evidence import assess_evidence, find_conflicts
 from doublet_rag.retrieval import collect
+from doublet_rag.translation import translate
 from doublet_rag.verification import claims_from_conclusion, verify_numbers
 
 logger = logging.getLogger("doublet")
@@ -47,6 +50,8 @@ def _citations(hits: list[dict], glosses: list[str]) -> list[dict]:
         row = build_citation(index, hit, gloss)
         if hit.get("section"):
             row["section"] = hit["section"]
+        if hit.get("evidence_translation"):
+            row["evidence_translation"] = hit["evidence_translation"]
         rows.append(row)
     return rows
 
@@ -60,23 +65,28 @@ def answer_question(
     generate,
     on_progress=None,
     response_language: str | None = None,
+    reranker_enabled: bool | None = None,
+    translation_enabled: bool | None = None,
 ) -> dict:
-    """Return a conclusion and the passages it may cite.
-
-    ``embed`` turns texts into vectors. ``generate`` reads the question,
-    the retrieved passages, and the previous question, then returns
-    ``(conclusion, glosses)``. Passages are the only evidence.
-    """
+    settings = runtime_settings(
+        reranker_enabled=reranker_enabled,
+        translation_enabled=translation_enabled,
+    )
+    timer = StepTimer()
     sync(pdf_dir, data_dir, embed, on_progress)
     if on_progress:
         on_progress("正在检索相关段落…")
-    hits, diagnostics = collect(
-        question,
-        previous,
-        data_dir,
-        embed,
-        response_language,
-    )
+    with timer.track("collect_ms"):
+        hits, diagnostics = collect(
+            question,
+            previous,
+            data_dir,
+            embed,
+            response_language,
+            settings=settings,
+            timer=timer,
+        )
+    diagnostics["timings_ms"] = timer.steps
     assessment = assess_evidence(diagnostics.get("rewritten_query") or question, hits)
     conflicts = find_conflicts(hits)
     conflict_files = set()
@@ -120,9 +130,27 @@ def answer_question(
             "claims": [],
             "diagnostics": diagnostics,
         }
+    if (
+        settings.get("translate_evidence")
+        and settings.get("translation_enabled")
+        and language == "zh"
+    ):
+        with timer.track("translation_ms"):
+            for index, hit in enumerate(hits, start=1):
+                chunk_id = hit.get("chunk_id") or f"hit:{index}"
+                result = translate(
+                    hit.get("text") or "",
+                    "en",
+                    "zh",
+                    data_dir=data_dir,
+                )
+                hit["evidence_translation"] = result["translated_text"]
+                hit["translation_backend"] = result["translation_backend"]
+        diagnostics["timings_ms"] = timer.steps
     if on_progress:
         on_progress("正在根据段落写结论…")
-    conclusion, glosses = generate(question, hits, previous)
+    with timer.track("generate_ms"):
+        conclusion, glosses = generate(question, hits, previous)
     conclusion = verify_numbers(conclusion, hits)
     citations = _citations(hits, glosses)
     claims = claims_from_conclusion(conclusion, hits)

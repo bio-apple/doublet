@@ -54,11 +54,11 @@ def write_pdf(folder: Path, name: str, body: str, bodies: dict) -> Path:
 
 @contextmanager
 def stored_text(bodies: dict):
-    def read(path: Path):
+    def read(path: Path, data_dir=None):
         body = bodies.get(path.name, "")
         if len(body.strip()) < 40:
-            return path.stem, "没有可选中文字，未纳入", []
-        return "Doublet Rate in Droplets", "", [{"page": 1, "text": body}]
+            return path.stem, "没有可选中文字，未纳入", [], "native"
+        return "Doublet Rate in Droplets", "", [{"page": 1, "text": body}], "native"
 
     with patch("doublet_rag.corpus.extract_paper", side_effect=read):
         yield

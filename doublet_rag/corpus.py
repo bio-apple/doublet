@@ -441,37 +441,33 @@ def paragraphs_from_document(items: list, fallback_title: str) -> tuple[str, str
     return title, "没有足够长的段落，未纳入", []
 
 
-def extract_paper(path: Path) -> tuple[str, str, list[dict]]:
-    """Return title, exclusion reason, and page-tagged paragraphs.
+def _tag_extraction(paragraphs: list[dict], method: str) -> list[dict]:
+    tagged = []
+    for item in paragraphs:
+        row = dict(item)
+        row["extraction_method"] = method
+        tagged.append(row)
+    return tagged
 
-    An empty reason means the paper can be indexed. Uses MinerU's pdftext
-    layer reader (txt mode); scanned pages stay out instead of OCR.
 
-    A block from that reader has bbox, lines, and rotation only. It is not
-    marked as a header, footer, or page number, so this path cannot drop
-    running headers by type. A short one still falls out through the sentence
-    and length rules in keep_text.
-    """
-    try:
-        import pypdfium2 as pdfium
-        from mineru.utils.pdf_text_tool import get_page
+def _read_pdf_blocks(path: Path) -> tuple[str, int, list[tuple[str, int]]]:
+    import pypdfium2 as pdfium
+    from mineru.utils.pdf_text_tool import get_page
 
-        document = pdfium.PdfDocument(str(path))
-    except Exception as exc:
-        return path.stem, f"打不开：{exc}", []
+    document = pdfium.PdfDocument(str(path))
     try:
         page_count = len(document)
         if page_count == 0:
-            return path.stem, "没有页面，未纳入", []
+            return path.stem, 0, []
         title = title_from_page_data(get_page(document[0])) or path.stem
         raw_chars = 0
         blocks: list[tuple[str, int]] = []
         in_refs = False
         for index in range(page_count):
             page_no = index + 1
-            page_data = get_page(document[index])
             if in_refs:
                 continue
+            page_data = get_page(document[index])
             for block in page_data.get("blocks") or []:
                 text = _block_text(block)
                 if not text:
@@ -481,16 +477,46 @@ def extract_paper(path: Path) -> tuple[str, str, list[dict]]:
                     in_refs = True
                     break
                 blocks.append((text, page_no))
-        paragraphs = blocks_to_paragraphs(blocks)
-        if paragraphs:
-            return title, "", paragraphs
-        if raw_chars < 40:
-            return title, "没有可选中文字，未纳入", []
-        return title, "没有足够长的段落，未纳入", []
-    except Exception as exc:
-        return path.stem, f"打不开：{exc}", []
+        return title, raw_chars, blocks
     finally:
         document.close()
+
+
+def extract_paper(path: Path, data_dir: Path | None = None) -> tuple[str, str, list[dict], str]:
+    """Return title, exclusion reason, paragraphs, and extraction method.
+
+    Native text-layer reading runs first. When the layer is too thin and OCR is
+    enabled, OCRmyPDF builds a searchable copy under ``data/parsed/`` without
+    modifying the file in ``pdf/``.
+    """
+    from doublet_rag.config import load_settings
+    from doublet_rag.ocr import needs_ocr, run_ocr
+
+    path = Path(path)
+    try:
+        title, raw_chars, blocks = _read_pdf_blocks(path)
+    except Exception as exc:
+        return path.stem, f"打不开：{exc}", [], "failed"
+    paragraphs = blocks_to_paragraphs(blocks)
+    if paragraphs:
+        return title, "", _tag_extraction(paragraphs, "native"), "native"
+    settings = load_settings()
+    if data_dir and settings.get("ocr_enabled", True) and needs_ocr(path):
+        ocr_path, error = run_ocr(path, data_dir)
+        if ocr_path is not None:
+            try:
+                title, ocr_chars, ocr_blocks = _read_pdf_blocks(ocr_path)
+            except Exception as exc:
+                return path.stem, f"OCR 后仍打不开：{exc}", [], "failed"
+            paragraphs = blocks_to_paragraphs(ocr_blocks)
+            if paragraphs:
+                return title, "", _tag_extraction(paragraphs, "ocr"), "ocr"
+            raw_chars = ocr_chars
+        elif error:
+            return path.stem, error, [], "failed"
+    if raw_chars < 40:
+        return title, "没有可选中文字，未纳入", [], "native"
+    return title, "没有足够长的段落，未纳入", [], "native"
 
 
 def load_manifest(data_dir: Path) -> dict:
@@ -535,6 +561,7 @@ def sidebar_rows(pdf_dir: Path, manifest: dict) -> list[dict]:
                     "status": record["status"],
                     "reason": record.get("reason") or "",
                     "chunks": record.get("chunks") or 0,
+                    "extraction_method": record.get("extraction_method") or "",
                 }
             )
     return rows
@@ -720,10 +747,16 @@ def _sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
             save_manifest(data_dir, manifest)
             continue
         record = files.get(name)
+        retry_ocr = (
+            record
+            and record.get("status") == "excluded"
+            and "没有可选中文字" in (record.get("reason") or "")
+        )
         if (
             record
             and record.get("sha256") == digest
             and record.get("parser") == PARSER_ID
+            and not retry_ocr
         ):
             if record.get("status") == "excluded":
                 continue
@@ -737,9 +770,14 @@ def _sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
                 _drop_other_generations(collection, data_dir, name, generation)
                 continue
 
-        on_progress(f"正在读取《{name}》的文字层…")
+        from doublet_rag.ocr import needs_ocr as pdf_needs_ocr
+
+        if pdf_needs_ocr(path):
+            on_progress(f"正在 OCR《{name}》…")
+        else:
+            on_progress(f"正在读取《{name}》的文字层…")
         changed = True
-        title, reason, paragraphs = extract_paper(path)
+        title, reason, paragraphs, extraction_method = extract_paper(path, data_dir)
         if reason or not paragraphs:
             _drop_file(collection, name, data_dir)
             _drop_lexical(data_dir, name)
@@ -751,10 +789,13 @@ def _sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
                 "chunks": 0,
                 "sha256": digest,
                 "parser": PARSER_ID,
+                "extraction_method": extraction_method,
             }
             save_manifest(data_dir, manifest)
             on_progress(f"未纳入：{name}（{files[name]['reason']}）")
             continue
+        if extraction_method == "ocr":
+            on_progress(f"已通过 OCR 读取《{name}》")
 
         on_progress(f"正在把段落变成向量：{title}")
         try:
@@ -785,6 +826,7 @@ def _sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
             "parser": PARSER_ID,
             "embedding_model": EMBEDDING_MODEL,
             "generation": generation,
+            "extraction_method": extraction_method,
         }
         save_manifest(data_dir, manifest)
         _drop_other_generations(collection, data_dir, name, generation)
@@ -1104,9 +1146,20 @@ def select_hits(
     return chosen
 
 
-def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
+def retrieve_fused(
+    query: str,
+    data_dir: Path,
+    embed,
+    dense_k: int | None = None,
+    sparse_k: int | None = None,
+) -> list[dict]:
+    from doublet_rag.config import load_settings
+
     if not query.strip():
         return []
+    settings = load_settings()
+    dense_k = int(dense_k if dense_k is not None else settings["dense_k"])
+    sparse_k = int(sparse_k if sparse_k is not None else settings["sparse_k"])
     collection = _collection(data_dir)
     total = collection.count()
     active = _active_generations(data_dir)
@@ -1115,7 +1168,7 @@ def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
         vector = embed([query])[0]
         found = collection.query(
             query_embeddings=[vector],
-            n_results=min(24, total),
+            n_results=min(dense_k, total),
             include=["documents", "metadatas", "distances"],
         )
         for text, meta, distance in zip(
@@ -1141,13 +1194,26 @@ def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
             if meta.get("section"):
                 hit["section"] = meta["section"]
             dense_hits.append(hit)
-    lexical = _lexical_hits(keyword_terms(query), data_dir)
+    lexical = _lexical_hits(keyword_terms(query), data_dir, limit=sparse_k)
     keyed = {(h["filename"], h["page"], h["text"]): h for h in dense_hits}
     for hit in lexical:
         key = (hit["filename"], hit["page"], hit["text"])
         if key in keyed and keyed[key].get("section"):
             hit["section"] = keyed[key]["section"]
-    return attach_context(data_dir, select_hits(fuse_hits(dense_hits, lexical)))
+    return attach_context(data_dir, fuse_hits(dense_hits, lexical))
+
+
+def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
+    from doublet_rag.config import load_settings
+
+    settings = load_settings()
+    fused = retrieve_fused(query, data_dir, embed)
+    return select_hits(
+        fused,
+        min_similarity=float(settings["min_similarity"]),
+        max_hits=int(settings["max_hits"]),
+        max_per_paper=int(settings["max_per_paper"]),
+    )
 
 
 TERM_ENGLISH = (

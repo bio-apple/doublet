@@ -1,3 +1,7 @@
 default_response_language: zh
 translation_enabled: true
+translation_cache_enabled: true
+translate_query: true
+translate_evidence: true
 terminology_enabled: true
+terminology_version: 1

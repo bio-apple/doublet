@@ -1,0 +1,4 @@
+ocr_enabled: true
+ocr_backend: ocrmypdf
+ocr_auto_detect: true
+ocr_timeout_seconds: 600

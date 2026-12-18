@@ -85,6 +85,9 @@ def build_user_prompt(question: str, passages: list[dict], previous: str | None)
             f"[{index}] {label} · 论文：{passage['title']} 第{passage['page']}页\n"
             f"<<<PAPER>>>\n{passage['text']}\n<<<END PAPER>>>"
         )
+        translation = passage.get("evidence_translation") or ""
+        if translation and translation != passage.get("text"):
+            block += f"\n译文辅助：\n{translation}"
         parent = passage.get("parent_text") or ""
         if parent and parent != passage.get("text"):
             block += "\n上下文（不能单独引用）：\n" + parent[:1500]

@@ -13,7 +13,7 @@ from doublet_rag.corpus import extract_paper
 
 def parse_pdf(path: Path) -> dict:
     path = Path(path)
-    title, reason, paragraphs = extract_paper(path)
+    title, reason, paragraphs, method = extract_paper(path)
     sections = sorted({item.get("section") for item in paragraphs if item.get("section")})
     return {
         "paper_id": path.name,
@@ -26,4 +26,5 @@ def parse_pdf(path: Path) -> dict:
         "exclusion": reason,
         "sections": sections,
         "chunks": paragraphs,
+        "extraction_method": method,
     }
