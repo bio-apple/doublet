@@ -49,6 +49,12 @@ if [[ -n "$current" && "$PY" != "$current" ]]; then
   echo "当前 python3 无法导入 mineru，改用 $PY" >&2
 fi
 
+if ! command -v ocrmypdf >/dev/null 2>&1; then
+  echo "未找到 ocrmypdf。文字层不足的 PDF 需要这个命令。" >&2
+  echo "请先安装：brew install ocrmypdf" >&2
+  exit 1
+fi
+
 CERT="$("$PY" -c 'import certifi; print(certifi.where())')"
 export SSL_CERT_FILE="$CERT"
 export REQUESTS_CA_BUNDLE="$CERT"

@@ -750,7 +750,10 @@ def _sync(pdf_dir: Path, data_dir: Path, embed, on_progress=None) -> list[dict]:
         retry_ocr = (
             record
             and record.get("status") == "excluded"
-            and "没有可选中文字" in (record.get("reason") or "")
+            and (
+                "没有可选中文字" in (record.get("reason") or "")
+                or "未安装 ocrmypdf" in (record.get("reason") or "")
+            )
         )
         if (
             record

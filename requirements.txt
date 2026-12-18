@@ -4,4 +4,4 @@ sentence-transformers>=3.0,<7
 mineru==3.4.5
 pypdfium2>=4.30,<6
 mlx-lm>=0.31,<0.32
-# Optional: pip install ocrmypdf  (or brew install ocrmypdf) for scanned-PDF indexing
+# Required system command, not a pip package: brew install ocrmypdf
