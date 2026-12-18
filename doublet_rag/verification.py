@@ -1,7 +1,7 @@
-"""Drop decimal or percent values the cited passages do not contain.
+"""Drop decimal or percent values the cited passage does not contain.
 
-Passage numbers in square brackets are left to ``bind_passage_marks``.
-A value is kept when the same digits appear in any cited paragraph.
+A value stays only when the same digits appear in a passage marked in that
+sentence. A sentence with no in-range mark loses its values.
 """
 
 from __future__ import annotations
@@ -9,19 +9,36 @@ from __future__ import annotations
 import re
 
 _VALUE = re.compile(r"\d+\.\d+%?|\d+%")
+_SENTENCE = re.compile(r".+?(?:[。！？!?]|\.(?!\d))(?:\s*\[\d+\])*|.+", re.S)
+
+
+def _cited_text(sentence: str, passages: list[dict]) -> str:
+    numbers = [int(item) for item in re.findall(r"\[(\d+)\]", sentence)]
+    texts = [
+        passages[number - 1].get("text") or ""
+        for number in numbers
+        if 1 <= number <= len(passages)
+    ]
+    return "\n".join(texts)
 
 
 def verify_numbers(conclusion: str, passages: list[dict]) -> str:
-    sources = "\n".join(item.get("text") or "" for item in passages)
-
-    def keep(match: re.Match) -> str:
-        token = match.group(0)
-        digits = token.rstrip("%")
-        if digits in sources or token in sources:
-            return token
+    text = conclusion or ""
+    if not text:
         return ""
+    pieces = []
+    for sentence in _SENTENCE.findall(text):
+        sources = _cited_text(sentence, passages)
 
-    return _VALUE.sub(keep, conclusion or "")
+        def keep(match: re.Match, sources: str = sources) -> str:
+            token = match.group(0)
+            digits = token.rstrip("%")
+            if digits in sources or token in sources:
+                return token
+            return ""
+
+        pieces.append(_VALUE.sub(keep, sentence))
+    return "".join(pieces)
 
 
 def claims_from_conclusion(conclusion: str, passages: list[dict]) -> list[dict]:

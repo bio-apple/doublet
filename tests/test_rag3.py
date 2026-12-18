@@ -71,8 +71,15 @@ class Rag3Tests(unittest.TestCase):
         self.assertEqual(strong["status"], "sufficient")
 
     def test_numbers_tables_and_parents(self):
-        passages = [{"text": "The precision is 0.91 on this dataset.", "page": 3, "kind": "paragraph"}]
-        self.assertEqual(verify_numbers("精确率是 0.91。另一项是 0.10。", passages), "精确率是 0.91。另一项是 。")
+        passages = [
+            {"text": "The precision is 0.91 on this dataset.", "page": 3, "kind": "paragraph"},
+            {"text": "Recall is reported separately.", "page": 4, "kind": "paragraph"},
+        ]
+        self.assertEqual(
+            verify_numbers("精确率是 0.91。[1] 另一项是 0.10。[1]", passages),
+            "精确率是 0.91。[1] 另一项是 。[1]",
+        )
+        self.assertEqual(verify_numbers("精确率是 0.91。[2]", passages), "精确率是 。[2]")
         tables = parse_tables([{"kind": "table", "text": "Table 2. Performance", "page": 4}])
         self.assertEqual(tables[0]["table_id"], "Table 2")
         self.assertEqual(tables[0]["rows"], [])

@@ -66,8 +66,7 @@ def collect(
         language,
         settings["terminology_enabled"],
     )
-    primary_parts = [part for part in (previous, question, rewritten) if part]
-    primary = "\n".join(dict.fromkeys(primary_parts))
+    primary = (rewritten or question).strip()
     keywords = " ".join(expanded["keyword_queries"])
     if keywords:
         primary = primary + "\n" + keywords

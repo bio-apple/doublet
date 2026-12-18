@@ -1240,8 +1240,6 @@ def keyword_terms(text: str) -> str:
 
 
 def retrieval_query(previous: str | None, current: str) -> str:
-    previous = (previous or "").strip()
-    current = current.strip()
-    if previous:
-        return previous + "\n" + current
-    return current
+    """Return the current question only. The previous turn resolves pronouns elsewhere."""
+    del previous
+    return current.strip()

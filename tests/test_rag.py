@@ -178,8 +178,8 @@ class ParseTests(unittest.TestCase):
         )
         self.assertEqual(failure_line(RuntimeError("   ")), "RuntimeError")
 
-    def test_retrieval_query_uses_the_previous_question_only(self):
-        self.assertEqual(retrieval_query("双胞率呢", "那篇的阈值"), "双胞率呢\n那篇的阈值")
+    def test_retrieval_query_omits_the_previous_question(self):
+        self.assertEqual(retrieval_query("双胞率呢", "那篇的阈值"), "那篇的阈值")
         self.assertEqual(retrieval_query(None, "双胞率"), "双胞率")
 
     def test_keyword_terms_use_the_glossary(self):
