@@ -20,6 +20,7 @@ from doublet_rag.chunking import (
     save_context,
 )
 from doublet_rag.embed import EMBEDDING_DIM, EMBEDDING_MODEL
+from doublet_rag.terminology import keyword_terms
 
 ROOT = Path(__file__).resolve().parents[1]
 PDF_DIR = ROOT / "pdf"
@@ -1217,26 +1218,6 @@ def retrieve(query: str, data_dir: Path, embed) -> list[dict]:
         max_hits=int(settings["max_hits"]),
         max_per_paper=int(settings["max_per_paper"]),
     )
-
-
-TERM_ENGLISH = (
-    ("异型双胞", "heterotypic"),
-    ("同型双胞", "homotypic"),
-    ("双胞检测", "doublet detection"),
-    ("供体分配", "demultiplexing"),
-    ("多胞", "multiplet"),
-    ("灵敏度", "sensitivity"),
-    ("假阳性", "false positive"),
-    ("双胞", "doublet"),
-)
-
-
-def keyword_terms(text: str) -> str:
-    """Add the glossary's English names for keyword search. The vector query stays as written."""
-    found = [english for chinese, english in TERM_ENGLISH if chinese in text]
-    if not found:
-        return text
-    return text + "\n" + " ".join(found)
 
 
 def retrieval_query(previous: str | None, current: str) -> str:

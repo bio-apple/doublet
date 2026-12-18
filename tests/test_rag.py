@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from doublet_rag.answer import parse_answer
 from doublet_rag.embed import EMBEDDING_DIM, EMBEDDING_MODEL
+from doublet_rag.terminology import keyword_terms
 from doublet_rag.ask import answer_question, failure_line
 from doublet_rag.corpus import (
     LEXICAL_SCHEMA_VERSION,
@@ -26,7 +27,6 @@ from doublet_rag.corpus import (
     text_kind,
     title_from_page_data,
     vectors_ready,
-    keyword_terms,
     retrieve,
     retrieval_query,
     select_hits,
@@ -188,8 +188,9 @@ class ParseTests(unittest.TestCase):
         self.assertIn("homotypic", expanded)
         self.assertIn("doublet", expanded)
         self.assertIn("multiplet", keyword_terms("多胞"))
-        self.assertIn("demultiplexing", keyword_terms("供体分配"))
         donor = keyword_terms("供体分配")
+        self.assertIn("donor assignment", donor)
+        self.assertNotIn("demultiplexing", donor)
         self.assertNotIn("doublet detection", donor)
         self.assertIn("sensitivity", keyword_terms("灵敏度"))
         false_pos = keyword_terms("假阳性")

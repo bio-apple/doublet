@@ -69,3 +69,12 @@ def normalize_terminology(query: str, direction: str = "both") -> list[str]:
         seen.add(key)
         found.append(canonical)
     return found
+
+
+def keyword_terms(text: str) -> str:
+    """Original wording plus canonical English names for keyword search."""
+    text = text or ""
+    extras = [item for item in normalize_terminology(text) if item != text]
+    if not extras:
+        return text
+    return text + "\n" + " ".join(extras)

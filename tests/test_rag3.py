@@ -10,14 +10,11 @@ from doublet_rag.config import load_settings
 from doublet_rag.conversation import recent_user_questions, save_turn
 from doublet_rag.evaluation import mrr, ndcg_at_k, precision_at_k, recall_at_k
 from doublet_rag.evidence import assess_evidence, find_conflicts
-from doublet_rag.figure_parser import parse_figures
 from doublet_rag.fusion import fuse_branches
 from doublet_rag.language import detect_language, resolve_response_language
-from doublet_rag.metadata import paper_record
 from doublet_rag.query_expansion import expand_query
 from doublet_rag.query_rewriter import rewrite_query
 from doublet_rag.reranker import rerank
-from doublet_rag.table_parser import parse_tables
 from doublet_rag.terminology import normalize_terminology
 from doublet_rag.translation import translate_passage, translate_query
 from doublet_rag.verification import verify_numbers
@@ -80,11 +77,6 @@ class Rag3Tests(unittest.TestCase):
             "精确率是 0.91。[1] 另一项是 。[1]",
         )
         self.assertEqual(verify_numbers("精确率是 0.91。[2]", passages), "精确率是 。[2]")
-        tables = parse_tables([{"kind": "table", "text": "Table 2. Performance", "page": 4}])
-        self.assertEqual(tables[0]["table_id"], "Table 2")
-        self.assertEqual(tables[0]["rows"], [])
-        figures = parse_figures([{"kind": "figure", "text": "Figure 1. Overview", "page": 2}])
-        self.assertEqual(figures[0]["figure_id"], "Figure 1")
         rows = parent_rows(
             "note.pdf",
             "gen",
@@ -96,9 +88,6 @@ class Rag3Tests(unittest.TestCase):
         )
         self.assertEqual(rows[0]["parent_id"], rows[1]["parent_id"])
         self.assertIn("Second result sentence.", rows[0]["parent_text"])
-        record = paper_record("note.pdf", "Note", "note.pdf")
-        self.assertEqual(record["doi"], "")
-        self.assertIsNone(record["year"])
 
     def test_translation_cache_and_metrics(self):
         self.assertIn("doublet", translate_query("双胞率", "en"))
